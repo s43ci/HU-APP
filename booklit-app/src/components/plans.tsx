@@ -2,7 +2,7 @@ import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
 import { Check, Clock, Crown, LayoutDashboard, Sparkles, Wallet, X } from 'lucide-react-native';
 import { useState } from 'react';
-import { ActivityIndicator, Alert, Platform, Pressable, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Alert, Linking, Platform, Pressable, StyleSheet, View } from 'react-native';
 
 import { Type } from '@/constants/theme';
 import { IS_AR, t as tt } from '@/i18n';
@@ -125,7 +125,7 @@ export function Plans() {
             <Icon as={Wallet} size={17} color={p.primary} />
             <Txt weight="semibold" size={Type.small}>How to pay</Txt>
           </View>
-          <Txt muted size={Type.small} style={{ lineHeight: 21 }} selectable>{plans.paymentNote}</Txt>
+          <PaymentNote text={plans.paymentNote} />
         </Card>
       ) : null}
     </View>
@@ -231,3 +231,31 @@ const styles = StyleSheet.create({
   cta: { flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, borderRadius: 999, paddingVertical: 14 },
   notice: { flexDirection: 'row', gap: 10, padding: 14, borderRadius: 18, alignItems: 'flex-start' },
 });
+
+const URL_RE = /((?:https?:\/\/|www\.)[^\s]+|[a-z][a-z0-9+.-]*:\/\/[^\s]+)/gi;
+
+/** Open a payment link straight away (no "open this link?" step): same tab on the web, the app/browser on phones. */
+function openDirect(raw: string) {
+  const url = raw.startsWith('www.') ? `https://${raw}` : raw;
+  if (Platform.OS === 'web') window.location.href = url;
+  else void Linking.openURL(url);
+}
+
+/** The admin's payment instructions; links in it open with one tap. */
+function PaymentNote({ text }: { text: string }) {
+  const { palette: p } = useApp();
+  const parts = text.split(URL_RE);
+  return (
+    <Txt muted size={Type.small} style={{ lineHeight: 21 }}>
+      {parts.map((part, i) =>
+        i % 2 === 1 ? (
+          <Txt key={i} size={Type.small} weight="semibold" color={p.primary} onPress={() => openDirect(part.replace(/[).,]+$/, ''))} style={{ textDecorationLine: 'underline' }}>
+            {part}
+          </Txt>
+        ) : (
+          part
+        ),
+      )}
+    </Txt>
+  );
+}

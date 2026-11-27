@@ -9,14 +9,16 @@ import { loadBig, saveBig } from '@/lib/big-store';
 import { deleteBookletImages } from '@/lib/editor';
 import { logError } from '@/lib/log';
 import { DEFAULT_READER_PREFS, type Mark, type ReaderPrefs, type Role, type Stroke } from '@/data/annotations';
-import { EMPTY_CATALOG, type Catalog, type ImportedBooklet, type Mcq, type StageId } from '@/data/types';
+import { EMPTY_CATALOG, type Catalog, type ImportedBooklet, type Level, type Mcq, type PublishedEntry } from '@/data/types';
+import { flushAds, type Ad } from '@/lib/ads';
+import { localizeImages } from '@/lib/offline';
 
 export type Appearance = 'system' | 'light' | 'dark';
 
 export type LastRead = { topicId: string; offset: number; at: number };
 
 type Persisted = {
-  profile: { name: string; email: string; stageId: StageId } | null;
+  profile: { name: string; email: string; stageId: Level } | null;
   appearance: Appearance;
   language: 'English' | 'العربية';
   notifications: boolean;
@@ -55,7 +57,19 @@ type Persisted = {
   plans: PlanConfig | null;
   myRequest: SubRequest | null;
   /** Booklets and question-bank MCQs the BOOKLIT team published for everyone (kept for offline reading). */
-  published: { updatedAt: number; booklets: ImportedBooklet[]; extraMcqs: Mcq[]; bankMcqs: Mcq[]; versions: Record<string, number> };
+  published: {
+    updatedAt: number;
+    booklets: ImportedBooklet[];
+    extraMcqs: Mcq[];
+    bankMcqs: Mcq[];
+    versions: Record<string, number>;
+    /** Published booklets not downloaded yet (master's sources: downloaded when the student opens them). */
+    stubs?: PublishedEntry[];
+  };
+  /** Home-screen ads set by the admin. */
+  ads: Ad[];
+  /** Booklets the student downloaded for reading without internet (their pictures are on the device). */
+  offline: string[];
   /** Studio booklet id -> its local updatedAt when last published. */
   publishedMeta: Record<string, number>;
   /** Plan needed to open each subject, set by the admin (missing = built-in default). */
@@ -68,7 +82,7 @@ type Persisted = {
   universityId: string | null;
 };
 
-const EMPTY_PUBLISHED: Persisted['published'] = { updatedAt: 0, booklets: [], extraMcqs: [], bankMcqs: [], versions: {} };
+const EMPTY_PUBLISHED: Persisted['published'] = { updatedAt: 0, booklets: [], extraMcqs: [], bankMcqs: [], versions: {}, stubs: [] };
 
 const DEFAULTS: Persisted = {
   profile: null,
@@ -106,6 +120,8 @@ const DEFAULTS: Persisted = {
   hiddenBooklets: [],
   catalog: EMPTY_CATALOG,
   universityId: null,
+  ads: [],
+  offline: [],
 };
 
 const KEY = 'booklit.state.v1';
@@ -148,7 +164,11 @@ type Store = Persisted & {
   /** Find a Studio / published booklet by id (local copy first). */
   findBooklet: (id: string) => ImportedBooklet | undefined;
   signIn: (email: string, password: string) => Promise<void>;
-  signUp: (p: { email: string; password: string; name: string; stageId: StageId; universityId?: string | null }) => Promise<void>;
+  signUp: (p: { email: string; password: string; name: string; stageId: Level; universityId?: string | null }) => Promise<void>;
+  /** Download a booklet (and its pictures) for reading without internet. */
+  downloadBooklet: (id: string, onProgress?: (done: number, total: number) => void) => Promise<void>;
+  /** Free the space of a downloaded master's source (it stays listed and can be downloaded again). */
+  removeDownload: (id: string) => void;
   /** Re-read the account, plans and published content from the server. */
   sync: () => Promise<void>;
   setAccount: (a: Account, session?: Session) => void;
@@ -272,8 +292,10 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
       const cur = stateRef.current;
       const [me, index] = await Promise.all([
         getSession() ? api<{ account: Account; plans: PlanConfig; request: SubRequest | null }>('/api/me').catch(() => null) : Promise.resolve(null),
-        api<{ updatedAt: number; booklets: { id: string; updatedAt: number }[]; access?: Persisted['subjectAccess']; hidden?: string[]; catalog?: Catalog }>('/api/content', { auth: false }).catch(() => null),
+        api<{ updatedAt: number; booklets: PublishedEntry[]; access?: Persisted['subjectAccess']; hidden?: string[]; catalog?: Catalog; ads?: Ad[] }>('/api/content', { auth: false }).catch(() => null),
+        flushAds(),
       ]);
+      if (index?.ads && JSON.stringify(index.ads) !== JSON.stringify(cur.ads)) update(() => ({ ads: index.ads ?? [] }));
       if (me) update(() => ({ account: me.account, plans: me.plans, myRequest: me.request }));
       if (index?.access && JSON.stringify(index.access) !== JSON.stringify(cur.subjectAccess)) update(() => ({ subjectAccess: index.access ?? {} }));
       if (index?.hidden && JSON.stringify(index.hidden) !== JSON.stringify(cur.hiddenBooklets)) update(() => ({ hiddenBooklets: index.hidden ?? [] }));
@@ -287,18 +309,39 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         old.booklets.forEach((b) => extras.set(b.id, old.extraMcqs.filter((q) => q.topicId.startsWith(`${b.id}--`))));
         const versions: Record<string, number> = {};
         const booklets: ImportedBooklet[] = [];
+        // Master's sources are big: listed only, downloaded when the student opens them (or kept up to date once downloaded).
+        const masterIds = new Set((index.catalog?.subjects ?? cur.catalog.subjects).filter((x) => x.stageId === 'master').map((x) => x.id));
+        const stubs = index.booklets.filter((e) => e.subjectId && masterIds.has(e.subjectId) && !keep.has(e.id));
+        const stubIds = new Set(stubs.map((e) => e.id));
         // New or changed booklets are downloaded six at a time (one by one took long with dozens of booklets).
-        const need = index.booklets.filter((e) => !(keep.has(e.id) && old.versions[e.id] === e.updatedAt));
+        const need = index.booklets.filter((e) => !stubIds.has(e.id) && !(keep.has(e.id) && old.versions[e.id] === e.updatedAt));
         const got = new Map<string, { booklet: ImportedBooklet; extraMcqs: Mcq[] } | null>();
-        for (let i = 0; i < need.length; i += 6)
+        for (let i = 0; i < need.length; i += 6) {
           await Promise.all(
             need.slice(i, i + 6).map(async (e) => {
               const full = await api<{ booklet: ImportedBooklet; extraMcqs: Mcq[] }>(`/api/content?id=${encodeURIComponent(e.id)}`, { auth: false }).catch(() => null);
+              // Downloaded for offline reading: the new version's pictures are stored on the device too.
+              if (full && cur.offline.includes(e.id)) full.booklet = await localizeImages(full.booklet).catch(() => full.booklet);
               got.set(e.id, full);
             }),
           );
+          // Show (and save) what has arrived so far: a new device does not wait for every booklet, and an
+          // interrupted sync goes on from here next time (the list date changes only at the end).
+          if (need.length > 6 && i + 6 < need.length) {
+            const done = new Map([...got].filter(([, v]) => v) as [string, { booklet: ImportedBooklet; extraMcqs: Mcq[] }][]);
+            update((st) => ({
+              published: {
+                ...st.published,
+                booklets: [...st.published.booklets.filter((x) => !done.has(x.id)), ...[...done.values()].map((v) => v.booklet)],
+                extraMcqs: [...st.published.extraMcqs.filter((q) => !done.has(q.topicId.split('--')[0])), ...[...done.values()].flatMap((v) => v.extraMcqs ?? [])],
+                versions: { ...st.published.versions, ...Object.fromEntries(index.booklets.filter((e) => done.has(e.id)).map((e) => [e.id, e.updatedAt])) },
+              },
+            }));
+          }
+        }
         let missing = 0;
         for (const e of index.booklets) {
+          if (stubIds.has(e.id)) continue;
           const full = got.get(e.id);
           if (full) {
             booklets.push(full.booklet);
@@ -320,6 +363,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
             extraMcqs: booklets.flatMap((b) => extras.get(b.id) ?? []),
             bankMcqs: bank?.mcqs ?? old.bankMcqs,
             versions,
+            stubs,
           },
         }));
       }
@@ -351,10 +395,10 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
 
   // Keep the shared content arrays in sync before children render.
   const contentVersion = useMemo(() => {
-    setImportedContent(allBooklets, allExtra, state.hiddenBooklets, state.catalog);
+    setImportedContent(allBooklets, allExtra, state.hiddenBooklets, state.catalog, state.published.stubs ?? []);
     setUniversity(state.universityId);
     return allBooklets.reduce((n, b) => n + (b.updatedAt ?? b.createdAt) % 100000, allBooklets.length * 7 + allExtra.length + state.hiddenBooklets.length * 131 + JSON.stringify(state.catalog).length * 17 + (state.universityId?.length ?? 0) * 7919);
-  }, [allBooklets, allExtra, state.hiddenBooklets, state.catalog, state.universityId]);
+  }, [allBooklets, allExtra, state.hiddenBooklets, state.catalog, state.universityId, state.published.stubs]);
 
   const isDark = state.appearance === 'dark' || (state.appearance === 'system' && scheme === 'dark');
 
@@ -369,13 +413,59 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
     () => ({
       ...state,
       // The profile now comes from the signed-in account (null = show the sign-in screen).
-      profile: acc ? { name: acc.name, email: acc.email, stageId: acc.stageId as StageId } : null,
+      profile: acc ? { name: acc.name, email: acc.email, stageId: acc.stageId as Level } : null,
       role: canUpload ? 'admin' : premium ? 'premium' : 'pro',
       unlockedSubjects: subjects.filter((x) => isStaff || x.id === 'uploads' || PLAN_RANK[accessOf(x.id, x.isFree, state.subjectAccess)] <= PLAN_RANK[acc?.plan ?? 'free']).map((x) => x.id),
       isStaff,
       isAdmin,
       can,
       findBooklet: (id) => allBooklets.find((b) => b.id === id),
+      downloadBooklet: async (id, onProgress) => {
+        const cur = stateRef.current;
+        let b = cur.importedBooklets.find((x) => x.id === id) ?? cur.published.booklets.find((x) => x.id === id);
+        let extraMcqs: Mcq[] = [];
+        const entry = cur.published.stubs?.find((e) => e.id === id);
+        if (!b) {
+          const full = await api<{ booklet: ImportedBooklet; extraMcqs: Mcq[]; updatedAt: number }>(`/api/content?id=${encodeURIComponent(id)}`, { auth: false });
+          b = full.booklet;
+          extraMcqs = full.extraMcqs ?? [];
+        }
+        const local = cur.importedBooklets.some((x) => x.id === id);
+        const stored = local ? b : await localizeImages(b, onProgress);
+        update((s) => ({
+          offline: s.offline.includes(id) ? s.offline : [...s.offline, id],
+          published: local
+            ? s.published
+            : {
+                ...s.published,
+                booklets: [...s.published.booklets.filter((x) => x.id !== id), stored],
+                extraMcqs: [...s.published.extraMcqs.filter((q) => !q.topicId.startsWith(`${id}--`)), ...extraMcqs],
+                versions: entry ? { ...s.published.versions, [id]: entry.updatedAt } : s.published.versions,
+                stubs: (s.published.stubs ?? []).filter((e) => e.id !== id),
+              },
+        }));
+      },
+      removeDownload: (id) => {
+        // The admin's own booklets keep their pictures (they live in the same folder).
+        if (!stateRef.current.importedBooklets.some((x) => x.id === id)) void deleteBookletImages(id);
+        update((s) => {
+          const masterIds = new Set(s.catalog.subjects.filter((x) => x.stageId === 'master').map((x) => x.id));
+          const b = s.published.booklets.find((x) => x.id === id);
+          const isMaster = !!b?.subjectId && masterIds.has(b.subjectId);
+          return {
+            offline: s.offline.filter((x) => x !== id),
+            // A master's source goes back to the list (downloaded again when opened); course booklets stay
+            // (the next sync brings back their online pictures).
+            published: isMaster && b
+              ? {
+                  ...s.published,
+                  booklets: s.published.booklets.filter((x) => x.id !== id),
+                  stubs: [...(s.published.stubs ?? []), { id, title: b.title, subjectId: b.subjectId, topics: b.topics.length, updatedAt: s.published.versions[id] ?? 0 }],
+                }
+              : { ...s.published, versions: { ...s.published.versions, [id]: -1 }, updatedAt: 0 },
+          };
+        });
+      },
       signIn: async (email, password) => {
         const r = await api<{ session: Session; account: Account }>('/api/auth', { body: { action: 'login', email, password }, auth: false });
         setSession(r.session);

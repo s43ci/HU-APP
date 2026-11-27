@@ -15,7 +15,7 @@ export default function TabsLayout() {
       <Tabs.Screen name="index" />
       <Tabs.Screen name="library" />
       <Tabs.Screen name="progress" />
-      <Tabs.Screen name="favorites" />
+      <Tabs.Screen name="masters" />
       <Tabs.Screen name="profile" />
     </Tabs>
   );

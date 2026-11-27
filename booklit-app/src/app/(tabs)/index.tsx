@@ -1,12 +1,14 @@
 import { LinearGradient } from 'expo-linear-gradient';
 import { router } from 'expo-router';
-import { Bell, BookOpen, Bot, ChartColumn, LibraryBig, Play, Search, Sparkles, Wand2 } from 'lucide-react-native';
-import { Pressable, StyleSheet, View } from 'react-native';
+import { Bell, BookOpen, Bot, ChartColumn, GraduationCap, LibraryBig, Play, Search, Sparkles, Wand2 } from 'lucide-react-native';
+import { Pressable, StyleSheet, useWindowDimensions, View } from 'react-native';
+
+import { AdCarousel } from '@/components/ad-carousel';
 
 import { InstallApp } from '@/components/install-app';
 import { ArrowCircle, Card, CircleButton, Heading, Icon, Page, ProgressBar, SectionTitle, SubjectThumb, Txt } from '@/components/ui';
 import { Type } from '@/constants/theme';
-import { booklets, courseSubjects, getBooklet, getSubject, getTopic, topicsOf } from '@/data/content';
+import { booklets, courseSubjects, getBooklet, getSubject, getTopic, subjectColor, topicsOf } from '@/data/content';
 import { bookletProgress, greeting, initials, isSubjectUnlocked, startedBooklets } from '@/lib/progress';
 import { useApp } from '@/store/app-store';
 import { UniversityPicker } from '@/components/university-picker';
@@ -38,9 +40,13 @@ export default function Home() {
     return ts.find((t) => !completedTopics.includes(t.id)) ?? ts[0];
   };
   const openReader = (topicId: string) => router.push({ pathname: '/reader/[topicId]', params: { topicId } });
+  const { width } = useWindowDimensions();
+  // Tablet: two columns (ads, continue card and shortcuts | studying list).
+  const tablet = width >= 768;
+  const isMaster = profile?.stageId === 'master';
 
-  return (
-    <Page>
+  const header = (
+    <>
       {/* Top row */}
       <View style={styles.top}>
         <Pressable onPress={() => router.push('/profile')} style={[styles.hello, { backgroundColor: p.surface, borderColor: p.border }]}>
@@ -77,7 +83,11 @@ export default function Home() {
       </View>
 
       <InstallApp />
+    </>
+  );
 
+  const hero = (
+    <>
       {/* Continue card */}
       <LinearGradient colors={['#5B4CF0', '#493BEA', '#3A2FD0']} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={styles.hero}>
         <View style={styles.heroRow}>
@@ -115,7 +125,7 @@ export default function Home() {
 
       {/* Tiles */}
       <View style={styles.tiles}>
-        <Tile icon={LibraryBig} label="Library" onPress={() => router.push('/library')} />
+        <Tile icon={isMaster ? GraduationCap : LibraryBig} label={isMaster ? 'Master' : 'Library'} onPress={() => router.push(isMaster ? '/masters' : '/library')} />
         <Tile icon={Bot} label="Ask AI" active onPress={() => (lastTopic ? router.push({ pathname: '/ai/[topicId]', params: { topicId: lastTopic.id } }) : router.push('/library'))} />
         {app.canUpload ? (
           <Tile icon={Wand2} label="Studio" onPress={() => router.push('/studio')} />
@@ -124,6 +134,11 @@ export default function Home() {
         )}
       </View>
 
+    </>
+  );
+
+  const studying = (
+    <>
       <SectionTitle title={started.length ? 'Continue studying' : 'Suggested for you'} action="View all" onAction={() => router.push('/progress')} />
       <View style={{ gap: 10 }}>
         {list.map((b) => {
@@ -131,7 +146,7 @@ export default function Home() {
           const s = getSubject(b.subjectId)!;
           const t = nextTopicOf(b.id);
           return (
-            <Card key={b.id} style={styles.row} onPress={() => t && openReader(t.id)}>
+            <Card key={b.id} style={[styles.row, { borderLeftWidth: 3, borderLeftColor: subjectColor(s.id) }]} onPress={() => t && openReader(t.id)}>
               <SubjectThumb subjectId={s.id} size={48} radius={14} />
               <View style={{ flex: 1, gap: 3 }}>
                 <Txt weight="semibold" numberOfLines={1}>{b.title}</Txt>
@@ -139,7 +154,7 @@ export default function Home() {
                   {s.name} · {pr.done}/{pr.total} topics
                 </Txt>
                 <View style={{ marginTop: 4, width: '80%' }}>
-                  <ProgressBar value={pr.pct} />
+                  <ProgressBar value={pr.pct} color={subjectColor(s.id)} />
                 </View>
               </View>
               <ArrowCircle onPress={() => t && openReader(t.id)} />
@@ -147,6 +162,30 @@ export default function Home() {
           );
         })}
       </View>
+    </>
+  );
+
+  if (tablet) {
+    return (
+      <Page contentStyle={{ paddingHorizontal: 32, maxWidth: 1200, width: '100%', alignSelf: 'center' }}>
+        {header}
+        <View style={{ flexDirection: 'row', gap: 28, alignItems: 'flex-start' }}>
+          <View style={{ flex: 1.35 }}>
+            <AdCarousel height={width >= 1100 ? 300 : 250} />
+            {hero}
+          </View>
+          <View style={{ flex: 1, marginTop: 18 }}>{studying}</View>
+        </View>
+      </Page>
+    );
+  }
+
+  return (
+    <Page>
+      {header}
+      <AdCarousel />
+      {hero}
+      {studying}
     </Page>
   );
 }

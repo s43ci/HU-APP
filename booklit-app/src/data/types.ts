@@ -1,11 +1,13 @@
 export type StageId = 'stage1' | 'stage2' | 'stage3' | 'stage4' | 'stage5';
+/** A student's level: one of the five stages, or the master's section. */
+export type Level = StageId | 'master';
 
 export type Stage = { id: StageId; name: string };
 
 export type Subject = {
   id: string;
   name: string;
-  stageId: StageId;
+  stageId: StageId | 'master';
   /** Per-subject accent from the design system (e.g. Oral Surgery = purple). */
   color: string;
   icon: string; // MaterialCommunityIcons name
@@ -15,7 +17,13 @@ export type Subject = {
   image?: string;
   /** Added from the admin dashboard (not built into the app). */
   custom?: boolean;
+  /** Master's section: a national exam subject, or a department of a master university (parentId). */
+  group?: 'exam' | 'dept';
+  parentId?: string;
 };
+
+/** A university in the master's section (its departments are subjects with group "dept"). */
+export type MasterUni = { id: string; name: string };
 
 /** A university and the subjects it teaches in each stage (a stage left out = all subjects of that stage). */
 export type University = { id: string; name: string; subjects: Partial<Record<StageId, string[]>> };
@@ -31,16 +39,27 @@ export type Catalog = {
   order: Record<string, string[]>;
   universities: University[];
   ai: AiRules;
+  /** Universities of the master's section. */
+  masterUnis: MasterUni[];
+  /** Colours the admin chose for built-in subjects (subject id -> colour). */
+  colors: Record<string, string>;
 };
 
-export const EMPTY_CATALOG: Catalog = { subjects: [], hiddenSubjects: [], order: {}, universities: [], ai: { split: '', design: '', mcq: '' } };
+export const EMPTY_CATALOG: Catalog = { subjects: [], hiddenSubjects: [], order: {}, universities: [], ai: { split: '', design: '', mcq: '' }, masterUnis: [], colors: {} };
 
 export type Booklet = {
   id: string;
   subjectId: string;
   title: string;
   order: number;
+  /** Published but not downloaded yet (master's sources are downloaded when opened). */
+  remote?: boolean;
+  /** Number of topics (known before download for remote booklets). */
+  topicsCount?: number;
 };
+
+/** A published booklet as listed in the server's index (no topics). */
+export type PublishedEntry = { id: string; title: string; subjectId?: string; topics: number; updatedAt: number };
 
 export type ContentBlock =
   | { type: 'heading'; text: string }

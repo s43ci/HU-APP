@@ -1,6 +1,7 @@
 import { Image } from 'expo-image';
 import { router } from 'expo-router';
-import { ArrowRight, CircleAlert, Eye, EyeOff, LogIn } from 'lucide-react-native';
+import { LinearGradient } from 'expo-linear-gradient';
+import { ArrowRight, Check, CircleAlert, Eye, EyeOff, GraduationCap, LogIn } from 'lucide-react-native';
 import { useState } from 'react';
 import { KeyboardAvoidingView, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
@@ -9,7 +10,7 @@ import { Field } from '@/components/field';
 import { Button, Chip, Heading, Icon, Txt } from '@/components/ui';
 import { Font, Type } from '@/constants/theme';
 import { stages } from '@/data/content';
-import type { StageId } from '@/data/types';
+import type { Level } from '@/data/types';
 import { useApp } from '@/store/app-store';
 import { IS_AR, setLanguage, t as tt } from '@/i18n';
 
@@ -21,7 +22,7 @@ export default function Welcome() {
   const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [show, setShow] = useState(false);
-  const [stageId, setStageId] = useState<StageId>('stage5');
+  const [stageId, setStageId] = useState<Level>('stage5');
   const [uniId, setUniId] = useState<string | null>(null);
   const unis = catalog.universities;
   const [busy, setBusy] = useState(false);
@@ -103,7 +104,20 @@ export default function Welcome() {
                   <Chip key={s.id} label={s.name} active={stageId === s.id} onPress={() => setStageId(s.id)} />
                 ))}
               </View>
-              {unis.length ? (
+              {/* Master's students: a separate, gold card (not one more stage chip). */}
+              <Pressable onPress={() => setStageId('master')} style={({ pressed }) => [pressed && { opacity: 0.9 }]}>
+                <LinearGradient colors={stageId === 'master' ? ['#B8860B', '#7C2D12'] : [p.surface, p.surface]} start={{ x: 0, y: 0 }} end={{ x: 1, y: 1 }} style={[styles.master, { borderColor: stageId === 'master' ? 'transparent' : '#B8860B55' }]}>
+                  <View style={[styles.masterIcon, { backgroundColor: stageId === 'master' ? 'rgba(255,255,255,0.18)' : '#B8860B1F' }]}>
+                    <Icon as={GraduationCap} size={20} color={stageId === 'master' ? '#fff' : '#B8860B'} />
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Txt weight="semibold" color={stageId === 'master' ? '#fff' : p.text}>{"Master's student"}</Txt>
+                    <Txt size={Type.tiny} color={stageId === 'master' ? 'rgba(255,255,255,0.85)' : p.textMuted}>National exam and master departments</Txt>
+                  </View>
+                  {stageId === 'master' ? <Icon as={Check} size={18} color="#fff" /> : null}
+                </LinearGradient>
+              </Pressable>
+              {unis.length && stageId !== 'master' ? (
                 <>
                   <Txt weight="medium" size={Type.tiny} muted style={{ marginStart: 4, marginTop: 4 }}>University</Txt>
                   <View style={{ flexDirection: 'row', flexWrap: 'wrap', gap: 8 }}>
@@ -146,4 +160,6 @@ const styles = StyleSheet.create({
   segBtn: { flex: 1, alignItems: 'center', paddingVertical: 11, borderRadius: 999 },
   eye: { position: 'absolute', end: 16, bottom: 13 },
   error: { flexDirection: 'row', gap: 8, alignItems: 'flex-start', padding: 12, borderRadius: 16 },
+  master: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 12, borderRadius: 18, borderWidth: 1.2 },
+  masterIcon: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
 });

@@ -47,6 +47,8 @@ export type ImportOptions = {
   prompt?: string;
   /** How much to shorten, in % (0 = no shortening: reorganise only). */
   shorten?: number;
+  /** The file's bytes when already in memory (a part of a big source cut on the device). */
+  bytes?: Uint8Array;
 };
 
 function bytesToBase64(bytes: Uint8Array) {
@@ -151,7 +153,7 @@ export async function convertFile(
 ): Promise<{ booklet: ImportedBooklet; truncated: boolean; length: LengthCheck | null }> {
   await consume('convert', options.unlimited);
   onStage?.('uploading');
-  const bytes = await readAssetBytes(asset).catch(() => undefined);
+  const bytes = options.bytes ?? (await readAssetBytes(asset).catch(() => undefined));
   const isPdfFile = /\.pdf$/i.test(asset.name) || asset.mimeType === 'application/pdf';
   // The source text (read here, no AI), to check the booklet kept its information and length.
   // Word and PowerPoint files are checked by the server, which reads their text itself.

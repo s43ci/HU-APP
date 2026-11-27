@@ -7,7 +7,7 @@ import { createUser, handle, HttpError, json, optionsHandler, sbJson, sbPublic, 
 type Body = { action?: string; email?: string; password?: string; name?: string; stageId?: string; universityId?: string; refresh?: string; current?: string; next?: string };
 type Token = { access_token: string; refresh_token: string; expires_in: number; user: Parameters<typeof toAccount>[0] };
 
-const STAGES = ['stage1', 'stage2', 'stage3', 'stage4', 'stage5'];
+const STAGES = ['stage1', 'stage2', 'stage3', 'stage4', 'stage5', 'master'];
 const emailOk = (e: string) => /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(e);
 
 async function passwordLogin(email: string, password: string) {

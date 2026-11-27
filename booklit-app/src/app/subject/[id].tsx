@@ -1,7 +1,7 @@
 import { router, useLocalSearchParams } from 'expo-router';
-import { ArrowLeft, Bookmark, Check, ChevronRight, Heart, ListChecks, Lock, Pencil, Play, Share2, Trash2 } from 'lucide-react-native';
+import { ArrowLeft, Bookmark, Check, ChevronRight, CloudDownload, Heart, ListChecks, Lock, Pencil, Play, Share2, Trash2, WifiOff } from 'lucide-react-native';
 import { useState } from 'react';
-import { Alert, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
+import { ActivityIndicator, Alert, Platform, Pressable, ScrollView, StyleSheet, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import { Chip, CircleButton, EmptyState, Icon, ProgressBar, SubjectThumb, TopBar, Txt } from '@/components/ui';
@@ -23,6 +23,7 @@ export default function SubjectScreen() {
   const subject = getSubject(id);
   const list = bookletsOf(id);
   const [picked, setPicked] = useState<string | undefined>(booklet);
+  const [dl, setDl] = useState<{ id: string; done: number; total: number; error?: string } | null>(null);
   const activeId = picked && list.some((b) => b.id === picked) ? picked : list[0]?.id;
 
   if (!subject) {
@@ -96,6 +97,19 @@ export default function SubjectScreen() {
     }
     router.push({ pathname: '/editor/[bookletId]', params: { bookletId: current.id } });
   };
+  const accent = subject.color;
+  const offline = !!current && app.offline.includes(current.id);
+  const download = async () => {
+    if (!current) return;
+    setDl({ id: current.id, done: 0, total: 0 });
+    try {
+      await app.downloadBooklet(current.id, (done, total) => setDl({ id: current.id, done, total }));
+      setDl(null);
+    } catch (e) {
+      setDl({ id: current.id, done: 0, total: 0, error: (e as Error).message });
+    }
+  };
+  const downloading = !!current && dl?.id === current.id && !dl.error;
   const share = () =>
     current &&
     void shareLink(current.title, IS_AR ? `ملزمة ${current.title} على Booklit` : `${current.title} on Booklit`, bookletUrl(subject.id, current.id));
@@ -153,9 +167,46 @@ export default function SubjectScreen() {
                   <Txt weight="semibold" size={Type.h2}>{isUploads ? 'Topics' : current.title}</Txt>
                   <Txt muted size={Type.tiny}>{pr.done} of {pr.total} topics done</Txt>
                 </View>
-                <Txt weight="semibold" size={Type.small} color={p.primary}>{Math.round(pr.pct * 100)}%</Txt>
+                <Txt weight="semibold" size={Type.small} color={accent}>{Math.round(pr.pct * 100)}%</Txt>
               </View>
-              <ProgressBar value={pr.pct} />
+              <ProgressBar value={pr.pct} color={accent} />
+
+              {/* Offline: download the booklet (master's sources must be downloaded to be read). */}
+              {current.remote ? (
+                <View style={[styles.dlCard, { backgroundColor: p.surface }]}>
+                  <View style={[styles.dlIcon, { backgroundColor: accent + '1F' }]}>
+                    <Icon as={CloudDownload} size={22} color={accent} />
+                  </View>
+                  <Txt weight="semibold" style={{ textAlign: 'center' }}>{IS_AR ? `هذا المصدر فيه ${current.topicsCount ?? 0} موضوعاً` : `This source has ${current.topicsCount ?? 0} topics`}</Txt>
+                  <Txt muted size={Type.small} style={{ textAlign: 'center', lineHeight: 19 }}>Download it once to read it, even without internet.</Txt>
+                  <Pressable disabled={downloading} onPress={download} style={[styles.dlBtn, { backgroundColor: accent, opacity: downloading ? 0.7 : 1 }]}>
+                    {downloading ? <ActivityIndicator color="#fff" size="small" /> : <Icon as={CloudDownload} size={16} color="#fff" />}
+                    <Txt weight="semibold" color="#fff">{downloading ? (dl?.total ? `${dl.done}/${dl.total}` : IS_AR ? 'جارٍ التنزيل…' : 'Downloading…') : IS_AR ? 'تنزيل' : 'Download'}</Txt>
+                  </Pressable>
+                  {dl?.error && dl.id === current.id ? <Txt size={Type.small} color="#E5484D">{dl.error}</Txt> : null}
+                </View>
+              ) : studio && !published ? null : (
+                <View style={[styles.offRow, { backgroundColor: p.surface }]}>
+                  <Icon as={offline ? WifiOff : CloudDownload} size={17} color={offline ? '#16A34A' : accent} />
+                  <Txt size={Type.small} weight="medium" style={{ flex: 1 }}>
+                    {offline ? (IS_AR ? 'محفوظة للقراءة بدون إنترنت' : 'Saved for reading offline') : IS_AR ? 'احفظها لتقرأها بدون إنترنت' : 'Save it to read without internet'}
+                  </Txt>
+                  {offline ? (
+                    subject.stageId === 'master' ? (
+                      <Pressable hitSlop={8} onPress={() => app.removeDownload(current.id)}>
+                        <Txt size={Type.tiny} weight="semibold" color={p.textMuted}>{IS_AR ? 'حذف التنزيل' : 'Remove'}</Txt>
+                      </Pressable>
+                    ) : (
+                      <Icon as={Check} size={16} color="#16A34A" />
+                    )
+                  ) : (
+                    <Pressable disabled={downloading} onPress={download} style={[styles.offBtn, { backgroundColor: accent }]}>
+                      {downloading ? <ActivityIndicator color="#fff" size="small" /> : null}
+                      <Txt size={Type.tiny} weight="semibold" color="#fff">{downloading ? (dl?.total ? `${dl.done}/${dl.total}` : '…') : IS_AR ? 'تنزيل' : 'Download'}</Txt>
+                    </Pressable>
+                  )}
+                </View>
+              )}
 
               <View style={[styles.topicCard, { backgroundColor: p.surface }]}>
                 {topics.map((t, i) => {
@@ -166,8 +217,8 @@ export default function SubjectScreen() {
                       key={t.id}
                       onPress={() => router.push({ pathname: '/reader/[topicId]', params: { topicId: t.id } })}
                       style={({ pressed }) => [styles.topic, i > 0 && { borderTopWidth: StyleSheet.hairlineWidth, borderTopColor: p.border }, pressed && { opacity: 0.6 }]}>
-                      <View style={[styles.num, { backgroundColor: done ? p.primary : p.primarySoft }]}>
-                        {done ? <Icon as={Check} size={14} color="#fff" stroke={2} /> : <Txt weight="medium" size={Type.tiny} color={p.primary}>{t.order}</Txt>}
+                      <View style={[styles.num, { backgroundColor: done ? accent : accent + '1F' }]}>
+                        {done ? <Icon as={Check} size={14} color="#fff" stroke={2} /> : <Txt weight="medium" size={Type.tiny} color={accent}>{t.order}</Txt>}
                       </View>
                       <View style={{ flex: 1 }}>
                         <Txt weight="medium" numberOfLines={2}>{t.title}</Txt>
@@ -198,7 +249,7 @@ export default function SubjectScreen() {
           </Pressable>
           <Pressable
             onPress={() => router.push({ pathname: '/reader/[topicId]', params: { topicId: next.id } })}
-            style={({ pressed }) => [styles.ctaBtn, { flex: 1.4, backgroundColor: p.primary }, pressed && { opacity: 0.85 }]}>
+            style={({ pressed }) => [styles.ctaBtn, { flex: 1.4, backgroundColor: accent }, pressed && { opacity: 0.85 }]}>
             <Icon as={Play} size={16} color="#fff" />
             <Txt weight="semibold" color="#fff">{pr.done ? 'Continue reading' : 'Start reading'}</Txt>
           </Pressable>
@@ -216,6 +267,11 @@ const styles = StyleSheet.create({
   bookletHead: { flexDirection: 'row', alignItems: 'flex-end', marginBottom: 10 },
   topicCard: { borderRadius: 22, paddingHorizontal: 14, marginTop: 16 },
   topic: { flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 14 },
+  dlCard: { borderRadius: 22, padding: 20, marginTop: 16, alignItems: 'center', gap: 8 },
+  dlIcon: { width: 52, height: 52, borderRadius: 26, alignItems: 'center', justifyContent: 'center' },
+  dlBtn: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 22, paddingVertical: 12, borderRadius: 999, marginTop: 6 },
+  offRow: { flexDirection: 'row', alignItems: 'center', gap: 10, borderRadius: 16, paddingHorizontal: 14, paddingVertical: 10, marginTop: 14 },
+  offBtn: { flexDirection: 'row', alignItems: 'center', gap: 6, paddingHorizontal: 12, paddingVertical: 6, borderRadius: 999 },
   num: { width: 28, height: 28, borderRadius: 14, alignItems: 'center', justifyContent: 'center' },
   cta: { position: 'absolute', left: 0, right: 0, bottom: 0, flexDirection: 'row', gap: 10, paddingHorizontal: 20, paddingTop: 10 },
   ctaBtn: { flex: 1, flexDirection: 'row', alignItems: 'center', justifyContent: 'center', gap: 8, borderRadius: 999, paddingVertical: 15 },

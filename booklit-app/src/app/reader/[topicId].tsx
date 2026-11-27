@@ -21,6 +21,8 @@ import {
   Languages,
   Lightbulb,
   List,
+  PanelLeftClose,
+  PanelLeftOpen,
   ListChecks,
   NotebookPen,
   Pencil,
@@ -43,12 +45,14 @@ import {
   KeyboardAvoidingView,
   Modal,
   Platform,
+  PanResponder,
   Pressable,
   ScrollView,
   StyleSheet,
   Text,
   TextInput,
   useWindowDimensions,
+  Dimensions,
   View,
   type GestureResponderEvent,
   type LayoutChangeEvent,
@@ -59,6 +63,7 @@ import {
 } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { AiChat } from '@/components/ai-chat';
 import { DrawingLayer, type DrawTool } from '@/components/reader/drawing-layer';
 import { MarkedText, tokenize, wordsOf, type Paint, type Selection } from '@/components/reader/marked-text';
 import { ReaderTable } from '@/components/reader-table';
@@ -69,6 +74,7 @@ import { HIGHLIGHT_COLORS, type HighlightColor, type Mark, type ReaderPrefs } fr
 import { getBooklet, getSubject, getTopic, isStudioBooklet, mcqsOf, topicsOf } from '@/data/content';
 import type { ContentBlock } from '@/data/types';
 import { aiEdit } from '@/lib/editor';
+import { allowRotation, lockPortrait } from '@/lib/orientation';
 import { useApp } from '@/store/app-store';
 import { t as tt } from '@/i18n';
 
@@ -90,14 +96,22 @@ export default function Reader() {
   const { width } = useWindowDimensions();
   const theme: ReaderTheme = app.readerTheme === 'auto' ? (app.isDark ? 'dark' : 'light') : app.readerTheme;
   const rt = ReaderThemes[theme];
+  // The booklet's official colour (its subject's), so booklets of different subjects look different.
+  const accent = subject?.color ?? p.primary;
   const prefs = app.readerPrefs;
-  const tablet = width >= 900;
+  // Tablets (and wide windows): a side panel with the contents, the AI chat or a translation.
+  const tablet = width >= 740;
   const wide = width >= 600;
+  const sideHidden = tablet && !!app.readerPrefs.sideHidden;
+  const sideOpen = tablet && !sideHidden;
+  const [sideW, setSideW] = useState(() => Math.min(Math.max(app.readerPrefs.sideWidth ?? 280, 200), Math.round(width * 0.55)));
+  const [panel, setPanel] = useState<{ kind: 'toc' } | { kind: 'ai'; q?: string } | { kind: 'translate' }>({ kind: 'toc' });
+  const swipe = app.readerPrefs.swipe ?? 'both';
 
   const scrollRef = useRef<ScrollViewInstance>(null);
   const [chrome] = useState(() => new Animated.Value(1));
   const [chromeOn, setChromeOn] = useState(true);
-  const track = useRef({ lastY: 0, lastSave: 0, touchX: 0, touchY: 0, touchT: 0, wordTapAt: 0, blockY: [] as number[] });
+  const track = useRef({ lastY: 0, maxY: 0, atTop: false, atBottom: false, lastSave: 0, touchX: 0, touchY: 0, touchT: 0, wordTapAt: 0, blockY: [] as number[] });
   const [sheet, setSheet] = useState<SheetKind>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -119,6 +133,36 @@ export default function Reader() {
   const [translation, setTranslation] = useState<{ source: string; text: string; loading: boolean; error?: boolean } | null>(null);
 
   const restoreOffset = app.lastRead?.topicId === topicId ? app.lastRead.offset : 0;
+
+  // Phones: landscape is allowed while reading (upright again when the reader closes).
+  useEffect(() => {
+    void allowRotation();
+    return () => void lockPortrait();
+  }, []);
+
+  // Drag the panel's edge to make it wider or narrower; drag it almost closed to hide it.
+  const [resizer] = useState(() =>
+    PanResponder.create({
+      onStartShouldSetPanResponder: () => true,
+      onMoveShouldSetPanResponder: () => true,
+      onPanResponderGrant: () => {
+        setSideW((w) => {
+          sideDrag.start = w;
+          return w;
+        });
+      },
+      onPanResponderMove: (_, g) => setSideW(Math.max(120, Math.min(Math.round(Dimensions.get('window').width * 0.6), sideDrag.start + g.dx))),
+      onPanResponderRelease: (_, g) => {
+        const w = sideDrag.start + g.dx;
+        if (w < 170) app.setReaderPrefs({ sideHidden: true, sideWidth: sideDrag.start });
+        else {
+          const final = Math.max(200, Math.min(Math.round(Dimensions.get('window').width * 0.6), w));
+          setSideW(final);
+          app.setReaderPrefs({ sideWidth: final });
+        }
+      },
+    }),
+  );
 
   useEffect(() => {
     if (restoreOffset > 0) {
@@ -189,6 +233,7 @@ export default function Reader() {
     }
     t.lastY = y;
     const max = Math.max(1, contentSize.height - layoutMeasurement.height);
+    t.maxY = max;
     const progress = Math.min(1, y / max);
     const now = clock();
     if (now - t.lastSave > 1000) {
@@ -201,13 +246,34 @@ export default function Reader() {
   // Kindle-style: a quick tap on the page toggles the reading bars; a tap off the words clears a selection.
   const onTouchStart = (e: GestureResponderEvent) => {
     const t = track.current;
-    t.touchX = e.nativeEvent.pageX;
-    t.touchY = e.nativeEvent.pageY;
+    const at = touchPoint(e, false);
+    t.touchX = at.x;
+    t.touchY = at.y;
     t.touchT = clock();
+    t.atTop = t.lastY <= 4;
+    t.atBottom = t.lastY >= t.maxY - 4;
   };
   const onTouchEnd = (e: GestureResponderEvent) => {
     const t = track.current;
-    const moved = Math.abs(e.nativeEvent.pageX - t.touchX) + Math.abs(e.nativeEvent.pageY - t.touchY);
+    const end = touchPoint(e, true);
+    const dx = end.x - t.touchX;
+    const dy = end.y - t.touchY;
+    // Swipe to turn: left/right anywhere, or up past the end / down past the top (reading mode only).
+    if (mode === 'read' && !selecting && !erasing && !sel && !selMark && clock() - t.touchT < 700) {
+      const horizontal = Math.abs(dx) > 70 && Math.abs(dx) > Math.abs(dy) * 2;
+      const vertical = Math.abs(dy) > 90 && Math.abs(dy) > Math.abs(dx) * 2;
+      // Arabic booklets turn like a book read right to left.
+      const forward = isRtl(topic.title + ' ' + blockText(topic.blocks[0] ?? { type: 'paragraph', text: '' })) ? dx > 0 : dx < 0;
+      if (horizontal && (swipe === 'both' || swipe === 'horizontal')) {
+        if (forward && next) return goTopic(next.id);
+        if (!forward && prev) return goTopic(prev.id);
+      }
+      if (vertical && (swipe === 'both' || swipe === 'vertical')) {
+        if (dy < 0 && t.atBottom && next) return goTopic(next.id);
+        if (dy > 0 && t.atTop && t.lastY <= 4 && prev) return goTopic(prev.id);
+      }
+    }
+    const moved = Math.abs(dx) + Math.abs(dy);
     const quick = moved < 8 && clock() - t.touchT < 250;
     if (!quick || mode === 'draw') return;
     setTimeout(() => {
@@ -323,7 +389,7 @@ export default function Reader() {
   const paintFor = (block: number, item: number | undefined): Paint | null =>
     mode === 'highlight' && !selMark
       ? {
-          color: selecting ? p.primary : HIGHLIGHT_COLORS[lastColor],
+          color: selecting ? accent : HIGHLIGHT_COLORS[lastColor],
           erase: erasing && !selecting,
           onPaint: (a, b) => {
             if (!selecting) return paintRange(block, item, a, b);
@@ -358,6 +424,10 @@ export default function Reader() {
   };
   const translateSel = async (override?: string) => {
     const text = override ?? selText;
+    if (tablet) {
+      setPanel({ kind: 'translate' });
+      if (sideHidden) app.setReaderPrefs({ sideHidden: false });
+    }
     setTranslation({ source: text, text: '', loading: true });
     try {
       const out = await aiEdit('translate', text, topic.title);
@@ -370,6 +440,11 @@ export default function Reader() {
     const text = override ?? selText;
     setSel(null);
     setSelMarkId(null);
+    if (tablet) {
+      setPanel({ kind: 'ai', q: text });
+      if (sideHidden) app.setReaderPrefs({ sideHidden: false });
+      return;
+    }
     router.push({ pathname: '/ai/[topicId]', params: { topicId: topic.id, q: text } });
   };
 
@@ -385,7 +460,15 @@ export default function Reader() {
   };
 
   const openQuiz = (m: 'ministry' | 'instructor' | 'quiz') => router.push({ pathname: '/quiz/[topicId]', params: { topicId: topic.id, mode: m } });
-  const openAI = () => router.push({ pathname: '/ai/[topicId]', params: { topicId: topic.id } });
+  const openAI = () => {
+    if (!tablet) return router.push({ pathname: '/ai/[topicId]', params: { topicId: topic.id } });
+    setPanel({ kind: 'ai' });
+    if (sideHidden) app.setReaderPrefs({ sideHidden: false });
+  };
+  const closePanel = () => {
+    setPanel({ kind: 'toc' });
+    setTranslation(null);
+  };
   const comingSoon = () =>
     Platform.OS === 'web' ? globalThis.alert?.(tt('Coming soon: this feature will be available in a future update.')) : Alert.alert(tt('Coming soon'), tt('This feature will be available in a future update.'));
 
@@ -405,12 +488,42 @@ export default function Reader() {
   return (
     <View style={{ flex: 1, backgroundColor: rt.bg, flexDirection: 'row' }}>
       {/* Tablet: contents always visible on the side */}
-      {tablet ? (
-        <View style={[styles.side, { paddingTop: insets.top + 70, borderRightColor: rt.border, backgroundColor: rt.chrome }]}>
-          <Text style={[styles.sideTitle, { color: rt.muted }]}>{booklet.title.toUpperCase()}</Text>
-          <ScrollView contentContainerStyle={{ paddingBottom: 40 }}>
-            <Toc compact topics={siblings} current={topic.id} done={app.completedTopics} theme={theme} accent={p.primary} onPick={(id) => { setSheet(null); if (id !== topic.id) goTopic(id); }} />
-          </ScrollView>
+      {sideOpen ? (
+        <View style={[styles.side, { width: sideW, paddingTop: panel.kind === 'toc' ? insets.top + 70 : insets.top + 8, borderRightColor: rt.border, backgroundColor: rt.chrome }]}>
+          {panel.kind === 'ai' ? (
+            <AiChat key={`ai-${topic.id}`} topicId={topic.id} q={panel.q} embedded onClose={closePanel} />
+          ) : panel.kind === 'translate' && translation ? (
+            <View style={{ flex: 1 }}>
+              <View style={[styles.panelHead, { borderBottomColor: rt.border }]}>
+                <Languages size={16} color={accent} strokeWidth={1.6} />
+                <Text style={[styles.panelTitle, { color: rt.text }]}>{tt('Translation')}</Text>
+                <Pressable hitSlop={10} onPress={closePanel} accessibilityLabel="Close">
+                  <X size={18} color={rt.muted} strokeWidth={1.6} />
+                </Pressable>
+              </View>
+              <ScrollView contentContainerStyle={{ padding: 14, gap: 12 }}>
+                <Text style={[styles.noteQuote, { color: rt.muted, borderLeftColor: accent }]}>{translation.source}</Text>
+                {translation.loading ? (
+                  <Text style={{ color: rt.muted, fontFamily: Font.regular }}>{tt('Translating…')}</Text>
+                ) : (
+                  <Text selectable style={{ fontFamily: Font.regular, fontSize: 16, lineHeight: 26, color: translation.error ? '#E5484D' : rt.text, writingDirection: /[\u0600-\u06FF]/.test(translation.text) ? 'rtl' : 'auto' }}>
+                    {translation.text}
+                  </Text>
+                )}
+              </ScrollView>
+            </View>
+          ) : (
+            <>
+              <Text style={[styles.sideTitle, { color: rt.muted }]}>{booklet.title.toUpperCase()}</Text>
+              <ScrollView contentContainerStyle={{ paddingBottom: 40 }}>
+                <Toc compact topics={siblings} current={topic.id} done={app.completedTopics} theme={theme} accent={accent} onPick={(id) => { setSheet(null); if (id !== topic.id) goTopic(id); }} />
+              </ScrollView>
+            </>
+          )}
+          {/* Drag to resize (or almost closed to hide) */}
+          <View {...resizer.panHandlers} style={styles.grip} accessibilityLabel="Resize panel">
+            <View style={[styles.gripBar, { backgroundColor: rt.border }]} />
+          </View>
         </View>
       ) : null}
 
@@ -422,6 +535,11 @@ export default function Reader() {
           <Pressable hitSlop={10} onPress={() => (router.canGoBack() ? router.back() : router.replace('/'))} style={styles.iconBtn} accessibilityLabel="Back">
             <ArrowLeft size={21} color={rt.text} strokeWidth={1.6} style={flipStyle} />
           </Pressable>
+          {tablet ? (
+            <Pressable hitSlop={10} onPress={() => app.setReaderPrefs({ sideHidden: !sideHidden })} style={styles.iconBtn} accessibilityLabel={sideHidden ? 'Show panel' : 'Hide panel'}>
+              {sideHidden ? <PanelLeftOpen size={20} color={rt.text} strokeWidth={1.6} /> : <PanelLeftClose size={20} color={rt.text} strokeWidth={1.6} />}
+            </Pressable>
+          ) : null}
           <View style={{ flex: 1, alignItems: 'center' }}>
             <Text numberOfLines={1} style={[styles.topSub, { color: rt.muted }]}>{subject.name} · {booklet.title}</Text>
             <Text numberOfLines={1} style={[styles.topTitle, { color: rt.text }]}>{topic.title}</Text>
@@ -432,10 +550,10 @@ export default function Reader() {
             </Pressable>
           ) : null}
           <Pressable hitSlop={10} onPress={() => app.toggleBookmark(topic.id)} style={styles.iconBtn} accessibilityLabel="Bookmark">
-            <Bookmark size={20} color={bookmarked ? p.primary : rt.text} fill={bookmarked ? p.primary : 'transparent'} strokeWidth={1.6} />
+            <Bookmark size={20} color={bookmarked ? accent : rt.text} fill={bookmarked ? accent : 'transparent'} strokeWidth={1.6} />
           </Pressable>
           <View style={[styles.topProgress, { backgroundColor: rt.border }]}>
-            <View style={{ width: `${Math.round(pct * 100)}%`, height: 2, backgroundColor: p.primary }} />
+            <View style={{ width: `${Math.round(pct * 100)}%`, height: 2, backgroundColor: accent }} />
           </View>
         </Animated.View>
 
@@ -470,14 +588,14 @@ export default function Reader() {
           <View style={{ maxWidth: tablet ? 760 : 720, width: '100%', alignSelf: 'center', paddingHorizontal: pad }}>
             <DrawingLayer strokes={drawings} active={mode === 'draw'} tool={tool} onChange={(list) => app.setDrawing(topic.id, list)} resolveColor={inkColor} />
 
-            <Text style={[styles.kicker, { color: p.primary }]}>
+            <Text style={[styles.kicker, { color: accent }]}>
               {subject.name.toUpperCase()} · {topic.order}/{siblings.length}
             </Text>
             <Text style={[styles.title, { color: rt.text, fontSize: (tablet ? 30 : 25) * fs, lineHeight: (tablet ? 38 : 32) * fs, fontFamily: prefs.font === 'serif' ? SERIF : Font.semibold }]}>{topic.title}</Text>
             <Text style={[styles.meta, { color: rt.muted }]}>{tt(`${topic.minutes} min read`)}{marks.length ? ` · ${tt(`${marks.length} highlights`)}` : ''}</Text>
 
             {mode === 'highlight' && !sel && !selMark ? (
-              <View style={[styles.hint, { backgroundColor: withAlpha(selecting ? p.primary : erasing ? '#E5484D' : HIGHLIGHT_COLORS[lastColor], selecting ? 0.12 : 0.22) }]}>
+              <View style={[styles.hint, { backgroundColor: withAlpha(selecting ? accent : erasing ? '#E5484D' : HIGHLIGHT_COLORS[lastColor], selecting ? 0.12 : 0.22) }]}>
                 <Highlighter size={16} color={rt.text} strokeWidth={1.6} />
                 <Text style={[styles.hintText, { color: rt.text }]}>{tt(selecting ? 'Drag over the text to select it, then translate, ask AI, copy or add a note.' : erasing ? 'Drag over a highlight to erase it.' : 'Press on the text and drag to highlight. Highlights are saved automatically.')}</Text>
               </View>
@@ -491,7 +609,7 @@ export default function Reader() {
                 <View
                   key={i}
                   onLayout={onLayout}
-                  style={isMatch ? { borderLeftWidth: 2, borderLeftColor: isCurrent ? p.primary : withAlpha(p.primary, 0.35), marginLeft: -12, paddingLeft: 10 } : null}>
+                  style={isMatch ? { borderLeftWidth: 2, borderLeftColor: isCurrent ? accent : withAlpha(accent, 0.35), marginLeft: -12, paddingLeft: 10 } : null}>
                   <Block
                     block={b}
                     index={i}
@@ -499,7 +617,7 @@ export default function Reader() {
                     family={family}
                     fs={fs}
                     theme={theme}
-                    accent={p.primary}
+                    accent={accent}
                     title={topic.title}
                     marks={marks}
                     sel={sel}
@@ -532,7 +650,7 @@ export default function Reader() {
                   if (next) goTopic(next.id);
                   else router.back();
                 }}
-                style={({ pressed }) => [styles.next, { backgroundColor: app.isDark ? p.primary : '#17172B' }, pressed && { opacity: 0.9 }]}>
+                style={({ pressed }) => [styles.next, { backgroundColor: app.isDark ? accent : '#17172B' }, pressed && { opacity: 0.9 }]}>
                 <View style={{ flex: 1 }}>
                   <Text style={styles.nextSub}>{tt(next ? 'Next topic' : 'You reached the end')}</Text>
                   <Text numberOfLines={1} style={styles.nextTitle}>{next ? next.title : tt('Finish booklet')}</Text>
@@ -582,17 +700,17 @@ export default function Reader() {
           style={[styles.bottom, { paddingBottom: Math.max(insets.bottom, 10), backgroundColor: rt.chrome, borderTopColor: rt.border, opacity: busy ? 1 : chrome, transform: [{ translateY: busy ? 0 : slideDown }] }]}>
           {mode === 'highlight' ? (
             <View style={styles.drawRow}>
-              <Mini icon={TextSelect} label="Select" active={selecting} onPress={() => { setSelecting(!selecting); setErasing(false); setSel(null); }} color={rt.text} accent={p.primary} />
+              <Mini icon={TextSelect} label="Select" active={selecting} onPress={() => { setSelecting(!selecting); setErasing(false); setSel(null); }} color={rt.text} accent={accent} />
               {(Object.keys(HIGHLIGHT_COLORS) as HighlightColor[]).map((c) => {
                 const on = !erasing && !selecting && lastColor === c;
                 return (
-                  <Pressable key={c} onPress={() => { setLastColor(c); setErasing(false); setSelecting(false); }} style={[styles.penDot, { borderColor: on ? p.primary : 'transparent' }]} accessibilityLabel={`Highlight ${c}`}>
+                  <Pressable key={c} onPress={() => { setLastColor(c); setErasing(false); setSelecting(false); }} style={[styles.penDot, { borderColor: on ? accent : 'transparent' }]} accessibilityLabel={`Highlight ${c}`}>
                     <View style={{ width: 20, height: 20, borderRadius: 10, backgroundColor: HIGHLIGHT_COLORS[c] }} />
                   </Pressable>
                 );
               })}
-              <Mini icon={Eraser} label="Eraser" active={erasing} onPress={() => { setErasing(!erasing); setSelecting(false); }} color={rt.text} accent={p.primary} />
-              <Pressable onPress={() => { setMode2('highlight'); setErasing(false); setSelecting(false); }} style={[styles.done, { backgroundColor: p.primary }]}>
+              <Mini icon={Eraser} label="Eraser" active={erasing} onPress={() => { setErasing(!erasing); setSelecting(false); }} color={rt.text} accent={accent} />
+              <Pressable onPress={() => { setMode2('highlight'); setErasing(false); setSelecting(false); }} style={[styles.done, { backgroundColor: accent }]}>
                 <Text style={styles.doneText}>{tt('Done')}</Text>
               </Pressable>
             </View>
@@ -601,16 +719,16 @@ export default function Reader() {
               {PEN_COLORS.map((c) => {
                 const on = tool.kind === 'pen' && tool.color === c;
                 return (
-                  <Pressable key={c} onPress={() => setTool({ kind: 'pen', color: c })} style={[styles.penDot, { borderColor: on ? p.primary : 'transparent' }]} accessibilityLabel="Pen colour">
+                  <Pressable key={c} onPress={() => setTool({ kind: 'pen', color: c })} style={[styles.penDot, { borderColor: on ? accent : 'transparent' }]} accessibilityLabel="Pen colour">
                     <View style={{ width: 18, height: 18, borderRadius: 9, backgroundColor: inkColor(c) }} />
                   </Pressable>
                 );
               })}
-              <Mini icon={Highlighter} label="Marker" active={tool.kind === 'marker'} onPress={() => setTool({ kind: 'marker', color: HIGHLIGHT_COLORS.yellow })} color={rt.text} accent={p.primary} />
-              <Mini icon={Eraser} label="Eraser" active={tool.kind === 'eraser'} onPress={() => setTool({ kind: 'eraser', color: '' })} color={rt.text} accent={p.primary} />
+              <Mini icon={Highlighter} label="Marker" active={tool.kind === 'marker'} onPress={() => setTool({ kind: 'marker', color: HIGHLIGHT_COLORS.yellow })} color={rt.text} accent={accent} />
+              <Mini icon={Eraser} label="Eraser" active={tool.kind === 'eraser'} onPress={() => setTool({ kind: 'eraser', color: '' })} color={rt.text} accent={accent} />
               <Mini icon={Undo2} label="Undo stroke" disabled={!drawings.length} onPress={() => app.setDrawing(topic.id, drawings.slice(0, -1))} color={rt.text} />
               <Mini icon={Trash2} label="Clear drawing" disabled={!drawings.length} onPress={() => app.setDrawing(topic.id, [])} color={rt.text} />
-              <Pressable onPress={() => setMode2('draw')} style={[styles.done, { backgroundColor: p.primary }]}>
+              <Pressable onPress={() => setMode2('draw')} style={[styles.done, { backgroundColor: accent }]}>
                 <Text style={styles.doneText}>{tt('Done')}</Text>
               </Pressable>
             </View>
@@ -621,9 +739,9 @@ export default function Reader() {
                 {!tablet ? <Mini icon={List} label="Contents" onPress={() => setSheet('toc')} color={rt.text} /> : null}
                 <Mini icon={Search} label="Search" onPress={() => { setSearchOpen(true); showChrome(true); }} color={rt.text} />
                 <Mini icon={ALargeSmall} label="Reading settings" onPress={() => setSheet('settings')} color={rt.text} />
-                <Mini icon={Highlighter} label="Highlight" onPress={() => setMode2('highlight')} color={rt.text} accent={p.primary} />
-                <Mini icon={PenLine} label="Draw" onPress={() => setMode2('draw')} color={rt.text} accent={p.primary} />
-                <Mini icon={NotebookPen} label="Notes & highlights" onPress={() => setSheet('notes')} color={rt.text} badge={notesCount} accent={p.primary} />
+                <Mini icon={Highlighter} label="Highlight" onPress={() => setMode2('highlight')} color={rt.text} accent={accent} />
+                <Mini icon={PenLine} label="Draw" onPress={() => setMode2('draw')} color={rt.text} accent={accent} />
+                <Mini icon={NotebookPen} label="Notes & highlights" onPress={() => setSheet('notes')} color={rt.text} badge={notesCount} accent={accent} />
                 <Mini icon={ChevronRight} label="Next topic" disabled={!next} onPress={() => next && goTopic(next.id)} color={rt.text} />
               </View>
               <Text style={[styles.pageInfo, { color: rt.muted }]}>
@@ -653,14 +771,14 @@ export default function Reader() {
       </Modal>
 
       {/* Translation */}
-      <Modal visible={!!translation} transparent animationType="fade" onRequestClose={() => setTranslation(null)}>
+      <Modal visible={!!translation && !tablet} transparent animationType="fade" onRequestClose={() => setTranslation(null)} supportedOrientations={['portrait', 'landscape']}>
         <Pressable style={styles.noteBackdrop} onPress={() => setTranslation(null)}>
           <Pressable style={[styles.noteCard, { backgroundColor: p.surface }]}>
             <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-              <Languages size={18} color={p.primary} strokeWidth={1.6} />
+              <Languages size={18} color={accent} strokeWidth={1.6} />
               <Txt weight="semibold" size={Type.h2}>Translation</Txt>
             </View>
-            <Text numberOfLines={4} style={[styles.noteQuote, { color: p.textMuted, borderLeftColor: p.primary }]}>{translation?.source}</Text>
+            <Text numberOfLines={4} style={[styles.noteQuote, { color: p.textMuted, borderLeftColor: accent }]}>{translation?.source}</Text>
             {translation?.loading ? (
               <Txt muted>Translating…</Txt>
             ) : (
@@ -681,7 +799,7 @@ export default function Reader() {
                     setSelMarkId(null);
                     flash('Saved as note');
                   }}
-                  style={[styles.noteBtn, { backgroundColor: p.primary, flex: 1.4 }]}>
+                  style={[styles.noteBtn, { backgroundColor: accent, flex: 1.4 }]}>
                   <Txt weight="semibold" color="#fff">Save as note</Txt>
                 </Pressable>
               ) : null}
@@ -691,11 +809,11 @@ export default function Reader() {
       </Modal>
 
       {/* Note editor */}
-      <Modal visible={!!noteEditor} transparent animationType="fade" onRequestClose={() => setNoteEditor(null)}>
+      <Modal visible={!!noteEditor} transparent animationType="fade" onRequestClose={() => setNoteEditor(null)} supportedOrientations={['portrait', 'landscape']}>
         <KeyboardAvoidingView behavior={Platform.OS === 'ios' ? 'padding' : undefined} style={styles.noteBackdrop}>
           <View style={[styles.noteCard, { backgroundColor: p.surface }]}>
             <Txt weight="semibold" size={Type.h2}>Note</Txt>
-            <Text numberOfLines={3} style={[styles.noteQuote, { color: p.textMuted, borderLeftColor: p.primary }]}>{selText}</Text>
+            <Text numberOfLines={3} style={[styles.noteQuote, { color: p.textMuted, borderLeftColor: accent }]}>{selText}</Text>
             <TextInput
               autoFocus
               multiline
@@ -709,7 +827,7 @@ export default function Reader() {
               <Pressable onPress={() => setNoteEditor(null)} style={[styles.noteBtn, { borderColor: p.border, borderWidth: 1 }]}>
                 <Txt weight="medium">Cancel</Txt>
               </Pressable>
-              <Pressable onPress={() => saveNote(noteEditor?.text ?? '')} style={[styles.noteBtn, { backgroundColor: p.primary, flex: 1.4 }]}>
+              <Pressable onPress={() => saveNote(noteEditor?.text ?? '')} style={[styles.noteBtn, { backgroundColor: accent, flex: 1.4 }]}>
                 <Txt weight="semibold" color="#fff">Save note</Txt>
               </Pressable>
             </View>
@@ -731,7 +849,7 @@ export default function Reader() {
                     const on = app.readerTheme === k;
                     return (
                       <Pressable key={k} onPress={() => app.set({ readerTheme: k })} style={styles.themeItem}>
-                        <View style={[styles.swatchBig, { backgroundColor: th.bg, borderColor: on ? p.primary : p.border, borderWidth: on ? 2 : 1 }]}>
+                        <View style={[styles.swatchBig, { backgroundColor: th.bg, borderColor: on ? accent : p.border, borderWidth: on ? 2 : 1 }]}>
                           <Text style={{ fontFamily: Font.medium, color: th.text, fontSize: 15 }}>Aa</Text>
                         </View>
                         <Txt size={Type.tiny} muted>{k === 'auto' ? 'Auto' : k[0].toUpperCase() + k.slice(1)}</Txt>
@@ -753,6 +871,7 @@ export default function Reader() {
                 <Seg label="Font" value={prefs.font} options={[['sans', 'Sans'], ['serif', 'Serif']]} onChange={(v) => app.setReaderPrefs({ font: v as ReaderPrefs['font'] })} />
                 <Seg label="Line spacing" value={String(prefs.lineSpacing)} options={[['1', 'Compact'], ['1.15', 'Normal'], ['1.3', 'Relaxed']]} onChange={(v) => app.setReaderPrefs({ lineSpacing: Number(v) as ReaderPrefs['lineSpacing'] })} />
                 <Seg label="Margins" value={prefs.margin} options={[['narrow', 'Narrow'], ['normal', 'Normal'], ['wide', 'Wide']]} onChange={(v) => app.setReaderPrefs({ margin: v as ReaderPrefs['margin'] })} />
+                <Seg label="Swipe to turn" value={swipe} options={[['both', 'Both'], ['horizontal', '← →'], ['vertical', '↑ ↓'], ['off', 'Off']]} onChange={(v) => app.setReaderPrefs({ swipe: v as NonNullable<ReaderPrefs['swipe']> })} />
 
                 <View style={styles.toolRow}>
                   <Tool icon={Search} label="Search" onPress={() => { setSheet(null); setSearchOpen(true); showChrome(true); }} />
@@ -760,13 +879,13 @@ export default function Reader() {
                   {editable ? <Tool icon={Pencil} label="Edit" onPress={() => { setSheet(null); router.push({ pathname: '/editor/topic/[topicId]', params: { topicId: topic.id } }); }} /> : null}
                 </View>
                 <Txt weight="semibold" size={11} muted style={styles.label}>CONTENTS</Txt>
-                <Toc topics={siblings} current={topic.id} done={app.completedTopics} theme={theme} accent={p.primary} onPick={(id) => { setSheet(null); if (id !== topic.id) goTopic(id); }} />
+                <Toc topics={siblings} current={topic.id} done={app.completedTopics} theme={theme} accent={accent} onPick={(id) => { setSheet(null); if (id !== topic.id) goTopic(id); }} />
               </ScrollView>
             ) : sheet === 'toc' ? (
               <>
                 <Txt weight="semibold" size={Type.h2} style={{ marginBottom: 8 }}>{booklet.title}</Txt>
                 <ScrollView style={{ maxHeight: 460 }}>
-                  <Toc topics={siblings} current={topic.id} done={app.completedTopics} theme={theme} accent={p.primary} onPick={(id) => { setSheet(null); if (id !== topic.id) goTopic(id); }} />
+                  <Toc topics={siblings} current={topic.id} done={app.completedTopics} theme={theme} accent={accent} onPick={(id) => { setSheet(null); if (id !== topic.id) goTopic(id); }} />
                 </ScrollView>
               </>
             ) : sheet === 'notes' ? (
@@ -780,7 +899,7 @@ export default function Reader() {
                       <View style={[styles.noteDot, { backgroundColor: HIGHLIGHT_COLORS[m.color] }]} />
                       <View style={{ flex: 1 }}>
                         <Txt size={Type.small} numberOfLines={3}>“{m.text}”</Txt>
-                        {m.note ? <Txt size={Type.tiny} color={p.primary} style={{ marginTop: 4 }}>✎ {m.note}</Txt> : null}
+                        {m.note ? <Txt size={Type.tiny} color={accent} style={{ marginTop: 4 }}>✎ {m.note}</Txt> : null}
                       </View>
                       <Pressable hitSlop={8} onPress={() => (m.id.startsWith('legacy-') ? app.toggleHighlight(topic.id, m.block) : app.removeMark(topic.id, m.id))} accessibilityLabel="Delete highlight">
                         <Trash2 size={16} color={p.textFaint} strokeWidth={1.6} />
@@ -789,7 +908,7 @@ export default function Reader() {
                   ))}
                   {drawings.length ? (
                     <View style={[styles.noteRow, { borderBottomColor: p.border }]}>
-                      <PenLine size={16} color={p.primary} strokeWidth={1.6} />
+                      <PenLine size={16} color={accent} strokeWidth={1.6} />
                       <Txt size={Type.small} style={{ flex: 1 }}>{drawings.length} drawing strokes on this page</Txt>
                       <Pressable hitSlop={8} onPress={() => app.setDrawing(topic.id, [])}>
                         <Txt size={Type.tiny} color="#E5484D">Clear</Txt>
@@ -807,7 +926,17 @@ export default function Reader() {
 }
 
 /** Timestamps for event handlers (kept outside render). */
+/** Width of the tablet side panel when a drag starts (only one reader is open at a time). */
+const sideDrag = { start: 280 };
+
 const clock = () => Date.now();
+
+/** Where a touch is (phones give pageX on the event; the web keeps it in touches / changedTouches). */
+function touchPoint(e: GestureResponderEvent, ended: boolean) {
+  const n = e.nativeEvent as unknown as { pageX?: number; pageY?: number; touches?: { pageX: number; pageY: number }[]; changedTouches?: { pageX: number; pageY: number }[] };
+  const t = (ended ? n.changedTouches?.[0] : n.touches?.[0]) ?? n.changedTouches?.[0];
+  return { x: n.pageX ?? t?.pageX ?? 0, y: n.pageY ?? t?.pageY ?? 0 };
+}
 
 /** Word range [start, end] of the sentence that contains word w. */
 function sentenceAround(text: string, w: number): [number, number] {
@@ -1018,7 +1147,11 @@ function Seg({ label, value, options, onChange }: { label: string; value: string
 }
 
 const styles = StyleSheet.create({
-  side: { width: 260, borderRightWidth: StyleSheet.hairlineWidth, paddingHorizontal: 10 },
+  side: { borderRightWidth: StyleSheet.hairlineWidth, paddingHorizontal: 10 },
+  grip: { position: 'absolute', top: 0, bottom: 0, right: -8, width: 16, alignItems: 'center', justifyContent: 'center', zIndex: 5 },
+  gripBar: { width: 4, height: 44, borderRadius: 2 },
+  panelHead: { flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 4, paddingVertical: 12, borderBottomWidth: StyleSheet.hairlineWidth },
+  panelTitle: { flex: 1, fontFamily: Font.semibold, fontSize: 14 },
   sideTitle: { fontFamily: Font.semibold, fontSize: 11, letterSpacing: 1, marginBottom: 8, marginLeft: 10 },
   top: { position: 'absolute', left: 0, right: 0, top: 0, zIndex: 10, flexDirection: 'row', alignItems: 'center', gap: 4, paddingHorizontal: 10, paddingBottom: 10, borderBottomWidth: StyleSheet.hairlineWidth },
   topProgress: { position: 'absolute', left: 0, right: 0, bottom: -1, height: 2 },

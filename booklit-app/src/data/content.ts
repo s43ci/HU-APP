@@ -4,7 +4,8 @@
  * Replace with API data in src/lib/api.ts (see docs/plan.md, phase 2).
  */
 import { t } from '@/i18n';
-import { EMPTY_CATALOG, type Booklet, type Catalog, type ContentBlock, type ImportedBooklet, type Mcq, type Stage, type Subject, type Topic } from './types';
+import { STAGE_COLORS } from './colors';
+import { EMPTY_CATALOG, type PublishedEntry, type Booklet, type Catalog, type ContentBlock, type ImportedBooklet, type Mcq, type Stage, type Subject, type Topic } from './types';
 
 export const stages: Stage[] = [
   { id: 'stage1', name: 'First Stage' },
@@ -211,10 +212,18 @@ export const UPLOADS_SUBJECT: Subject = {
 };
 subjects.push(UPLOADS_SUBJECT);
 
-/** Course subjects only (excludes "My Uploads"). */
-export const courseSubjects = () => subjects.filter((s) => s.id !== UPLOADS_SUBJECT.id && (!allowed || allowed.has(s.id)));
+/** Course subjects only (excludes "My Uploads" and the master's section). */
+export const courseSubjects = () => subjects.filter((s) => s.id !== UPLOADS_SUBJECT.id && s.stageId !== 'master' && (!allowed || allowed.has(s.id)));
 /** Every course subject, whatever the student's university (for the admin). */
-export const allCourseSubjects = () => subjects.filter((s) => s.id !== UPLOADS_SUBJECT.id);
+export const allCourseSubjects = () => subjects.filter((s) => s.id !== UPLOADS_SUBJECT.id && s.stageId !== 'master');
+/** Master's section: national exam subjects, and the departments of a master university. */
+export const examSubjects = () => subjects.filter((s) => s.stageId === 'master' && s.group === 'exam');
+export const deptSubjects = (uniId: string) => subjects.filter((s) => s.stageId === 'master' && s.group !== 'exam' && s.parentId === uniId);
+export const masterUnis = () => catalog.masterUnis;
+/** Every subject a booklet can be put in, master's section included (for the admin). */
+export const allTargetSubjects = () => subjects.filter((s) => s.id !== UPLOADS_SUBJECT.id);
+/** The official colour of a subject. */
+export const subjectColor = (id?: string) => (id ? getSubject(id)?.color : undefined) ?? '#493BEA';
 
 // Built-in content as shipped, so booklets the admin deleted can be removed and restored.
 const BUILTIN = { booklets: [...booklets], topics: [...topics], mcqs: [...mcqs], subjects: [...subjects] };
@@ -233,7 +242,7 @@ export function universitySubjects(uniId?: string | null): Set<string> | null {
   if (!u) return null;
   const out = new Set<string>();
   for (const s of subjects) {
-    const chosen = u.subjects[s.stageId];
+    const chosen = s.stageId === 'master' ? undefined : u.subjects[s.stageId];
     if (!chosen || chosen.includes(s.id)) out.add(s.id);
   }
   return out;
@@ -273,11 +282,25 @@ let importedIds = new Set<string>();
  * Merge Studio content into the shared arrays (called by the store):
  * uploaded/created booklets (placed in their chosen subject) and MCQs imported from question banks.
  */
-export function setImportedContent(allList: ImportedBooklet[], extra: Mcq[] = [], hiddenIds: string[] = [], cat: Catalog = catalog) {
+export function setImportedContent(allList: ImportedBooklet[], extra: Mcq[] = [], hiddenIds: string[] = [], cat: Catalog = catalog, stubs: PublishedEntry[] = []) {
   // Subjects: built-in ones the admin did not remove, then the ones added from the dashboard.
   catalog = { ...EMPTY_CATALOG, ...cat, ai: { ...EMPTY_CATALOG.ai, ...cat.ai } };
   const hiddenSubjects = new Set(catalog.hiddenSubjects);
-  fill(subjects, [...BUILTIN.subjects.filter((x) => !hiddenSubjects.has(x.id)), ...catalog.subjects.filter((x) => !hiddenSubjects.has(x.id)).map((x) => ({ ...x, custom: true }))]);
+  const all = [...BUILTIN.subjects.filter((x) => !hiddenSubjects.has(x.id)), ...catalog.subjects.filter((x) => !hiddenSubjects.has(x.id)).map((x) => ({ ...x, custom: true }))];
+  // Official colours: the admin's choice, else the next of the stage's five colours.
+  const used: Record<string, number> = {};
+  fill(
+    subjects,
+    all.map((x) => {
+      if (x.id === UPLOADS_SUBJECT.id) return x;
+      const set = STAGE_COLORS[x.stageId] ?? STAGE_COLORS.stage5;
+      const n = (used[x.stageId] = (used[x.stageId] ?? -1) + 1);
+      // Only official colours count (older subjects were saved with one default colour for all).
+      const official = (c?: string) => !!c && Object.values(STAGE_COLORS).some((list) => list.includes(c));
+      const chosen = official(catalog.colors[x.id]) ? catalog.colors[x.id] : x.custom && official(x.color) ? x.color : '';
+      return { ...x, color: chosen || set[n % set.length] };
+    }),
+  );
 
   // Start again from the built-in content without the booklets the admin deleted.
   const hidden = new Set(hiddenIds);
@@ -308,6 +331,11 @@ export function setImportedContent(allList: ImportedBooklet[], extra: Mcq[] = []
     mcqs.push(...b.mcqs);
   });
   mcqs.push(...extra);
+  // Published booklets not downloaded yet (master's sources): listed, downloaded when opened.
+  for (const e of stubs) {
+    if (hidden.has(e.id) || booklets.some((b) => b.id === e.id) || !e.subjectId || !subjects.some((s) => s.id === e.subjectId)) continue;
+    booklets.push({ id: e.id, subjectId: e.subjectId, title: e.title, order: booklets.filter((x) => x.subjectId === e.subjectId).length + 1, remote: true, topicsCount: e.topics });
+  }
 
   // Booklet order chosen by the admin (per subject); the rest keep their place after them.
   const rank = (b: Booklet) => {
@@ -337,7 +365,7 @@ export const subjectOfTopic = (topicId: string) => {
   const b = t && getBooklet(t.bookletId);
   return b && getSubject(b.subjectId);
 };
-export const stageName = (id: string) => t(stages.find((s) => s.id === id)?.name ?? '');
+export const stageName = (id: string) => (id === 'master' ? t('Master') : t(stages.find((s) => s.id === id)?.name ?? ''));
 
 export function topicPlainText(t: Topic): string {
   return t.blocks

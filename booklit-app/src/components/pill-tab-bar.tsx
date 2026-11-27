@@ -1,6 +1,6 @@
 import * as Haptics from 'expo-haptics';
 import type { BottomTabBarProps } from 'expo-router/js-tabs';
-import { ChartColumn, Heart, House, LibraryBig, UserRound, type LucideIcon } from 'lucide-react-native';
+import { ChartColumn, GraduationCap, House, LibraryBig, UserRound, type LucideIcon } from 'lucide-react-native';
 import { useEffect, useRef, useState } from 'react';
 import { Animated, PanResponder, Platform, Pressable, StyleSheet, View, type LayoutChangeEvent } from 'react-native';
 
@@ -12,7 +12,7 @@ const TABS: Record<string, { label: string; icon: LucideIcon }> = {
   index: { label: 'Home', icon: House },
   library: { label: 'Library', icon: LibraryBig },
   progress: { label: 'Progress', icon: ChartColumn },
-  favorites: { label: 'Favorites', icon: Heart },
+  masters: { label: 'Master', icon: GraduationCap },
   profile: { label: 'Profile', icon: UserRound },
 };
 

@@ -16,6 +16,7 @@ import { useEffect } from 'react';
 
 import { AppErrorBoundary } from '@/components/error-boundary';
 import { installGlobalHandlers } from '@/lib/log';
+import { lockPortrait } from '@/lib/orientation';
 import { AppStoreProvider, useApp } from '@/store/app-store';
 
 installGlobalHandlers();
@@ -53,6 +54,10 @@ function Root({ fontsLoaded }: { fontsLoaded: boolean }) {
   useEffect(() => {
     if (show) SplashScreen.hideAsync().catch(() => {});
   }, [show]);
+  // Phones: upright everywhere; the reader allows landscape while it is open.
+  useEffect(() => {
+    void lockPortrait();
+  }, []);
 
   if (!show) return null;
 

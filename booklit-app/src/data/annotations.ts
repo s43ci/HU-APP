@@ -34,6 +34,11 @@ export type ReaderPrefs = {
   font: 'sans' | 'serif';
   lineSpacing: 1 | 1.15 | 1.3;
   margin: 'narrow' | 'normal' | 'wide';
+  /** Swipe to the next / previous topic: left-right, up-down (past the end / top), both, or off. */
+  swipe?: 'both' | 'horizontal' | 'vertical' | 'off';
+  /** Tablets: width of the side panel (contents, AI, translation), and whether it is hidden. */
+  sideWidth?: number;
+  sideHidden?: boolean;
 };
 
-export const DEFAULT_READER_PREFS: ReaderPrefs = { font: 'sans', lineSpacing: 1.15, margin: 'normal' };
+export const DEFAULT_READER_PREFS: ReaderPrefs = { font: 'sans', lineSpacing: 1.15, margin: 'normal', swipe: 'both', sideWidth: 280, sideHidden: false };

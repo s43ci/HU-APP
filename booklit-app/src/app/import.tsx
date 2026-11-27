@@ -10,9 +10,12 @@ import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Button, Chip, EmptyState, Heading, Icon, SubjectThumb, TopBar, Txt } from '@/components/ui';
 import { Font, Type } from '@/constants/theme';
 import { IS_AR, t as tt } from '@/i18n';
-import { allCourseSubjects, stageName, UPLOADS_SUBJECT } from '@/data/content';
+import { allTargetSubjects, getSubject, stageName, UPLOADS_SUBJECT } from '@/data/content';
 import { newBlankBooklet } from '@/lib/editor';
-import { ACCEPTED_TYPES, convertFile, MAX_UPLOAD_MB, type ImportOptions } from '@/lib/import';
+import { ACCEPTED_TYPES, convertFile, MAX_UPLOAD_MB, readAssetBytes, type ImportOptions } from '@/lib/import';
+import { publishBooklet } from '@/lib/publish';
+import { loadPdf, makePart, partRanges, SPLIT_FROM_PAGES } from '@/lib/split-pdf';
+import { saveCatalog } from '@/components/admin/subjects';
 import { log } from '@/lib/log';
 import { ENKIDU_PROMPT } from '@/server/prompt';
 import { useApp } from '@/store/app-store';
@@ -30,11 +33,17 @@ export default function ImportScreen() {
   const app = useApp();
   const p = app.palette;
   const insets = useSafeAreaInsets();
-  const { shared, sharedUri } = useLocalSearchParams<{ shared?: string; sharedUri?: string }>();
+  const { shared, sharedUri, subjectId: preset } = useLocalSearchParams<{ shared?: string; sharedUri?: string; subjectId?: string }>();
   // Premium students build booklets for their own library only (no subject picking, no Studio).
   const personal = !app.canUpload;
   const [file, setFile] = useState<DocumentPickerAsset | null>(null);
-  const [opts, setOpts] = useState<ImportOptions>({ design: 'enhanced', questionsPerTopic: 5, subjectId: UPLOADS_SUBJECT.id });
+  // Big sources: page count of the PDF, and how it is cut into parts.
+  const [pages, setPages] = useState<number | null>(null);
+  const [perPart, setPerPart] = useState('30');
+  const [startPart, setStartPart] = useState('1');
+  const [autoPublish, setAutoPublish] = useState(true);
+  const [parts, setParts] = useState<{ k: number; total: number; from: number; to: number; done: number; failed: number[] } | null>(null);
+  const [opts, setOpts] = useState<ImportOptions>({ design: 'enhanced', questionsPerTopic: 5, subjectId: preset && getSubject(preset) ? preset : UPLOADS_SUBJECT.id });
   const [state, setState] = useState<{ phase: 'idle' | 'working' | 'error'; error?: string; step: number; retrying?: boolean }>({ phase: 'idle', step: 0 });
   const abort = useRef<AbortController | null>(null);
   // Number of topics (empty = like the file) and this booklet's own prompt (null = the fixed prompt).
@@ -101,16 +110,111 @@ export default function ImportScreen() {
     const res = await DocumentPicker.getDocumentAsync({ type: ACCEPTED_TYPES, copyToCacheDirectory: true, multiple: false });
     if (res.canceled || !res.assets?.[0]) return;
     const asset = res.assets[0];
-    if (asset.size && asset.size > MAX_UPLOAD_MB * 1024 * 1024) {
-      setState({ phase: 'error', error: `This file is larger than ${MAX_UPLOAD_MB} MB. Please upload a smaller file or split it.`, step: 0 });
+    const pdf = /\.pdf$/i.test(asset.name) || asset.mimeType === 'application/pdf';
+    // PDFs can be big books (they are cut into parts on the device); other files keep the server's limit.
+    const limit = pdf ? 400 : MAX_UPLOAD_MB;
+    if (asset.size && asset.size > limit * 1024 * 1024) {
+      setState({ phase: 'error', error: `This file is larger than ${limit} MB. Please upload a smaller file or split it.`, step: 0 });
       return;
     }
     setFile(asset);
+    setPages(null);
     setState({ phase: 'idle', step: 0 });
+    if (pdf) {
+      try {
+        const doc = await loadPdf(await readAssetBytes(asset));
+        setPages(doc.getPageCount());
+      } catch {
+        setPages(null);
+      }
+    }
+  };
+
+  const splitting = !!pages && pages > SPLIT_FROM_PAGES;
+  const partSize = Math.min(80, Math.max(5, Number(perPart) || 30));
+  const partCount = pages ? Math.ceil(pages / partSize) : 0;
+
+  /** Big source: cut it into parts on the device and convert them one after another (each its own booklet). */
+  const buildParts = async () => {
+    if (!file || !pages) return;
+    const subjectId = personal ? UPLOADS_SUBJECT.id : opts.subjectId ?? UPLOADS_SUBJECT.id;
+    const publish = !personal && autoPublish && subjectId !== UPLOADS_SUBJECT.id;
+    const base = file.name.replace(/\.pdf$/i, '').trim();
+    setState({ phase: 'working', step: 0 });
+    // Web: keep the screen on while it works (it can take a while).
+    let lock: { release: () => Promise<void> } | null = null;
+    try {
+      lock = Platform.OS === 'web' ? await (navigator as unknown as { wakeLock?: { request: (t: string) => Promise<{ release: () => Promise<void> }> } }).wakeLock?.request('screen').catch(() => null) ?? null : null;
+    } catch {
+      lock = null;
+    }
+    const failed: number[] = [];
+    const ids: string[] = [];
+    abort.current = new AbortController();
+    try {
+      const src = await loadPdf(await readAssetBytes(file));
+      const ranges = partRanges(pages, partSize);
+      const first = Math.min(ranges.length, Math.max(1, Number(startPart) || 1));
+      let done = 0;
+      for (let k = first; k <= ranges.length; k++) {
+        if (abort.current.signal.aborted) break;
+        const r = ranges[k - 1];
+        setParts({ k, total: ranges.length, from: r.from, to: r.to, done, failed: [...failed] });
+        setState((st) => ({ ...st, step: 0, retrying: false }));
+        // A heavy part comes back as smaller pieces of the same pages.
+        const pieces = await makePart(src, r.from, r.to);
+        for (const [pi, piece] of pieces.entries()) {
+          const label = pieces.length > 1 ? `${k}.${pi + 1}` : `${k}`;
+          const name = `${base} — ${IS_AR ? 'الجزء' : 'Part'} ${label} (${IS_AR ? 'ص' : 'pp.'} ${piece.from}–${piece.to}).pdf`;
+          const asset = { ...file, name, size: piece.bytes.length, mimeType: 'application/pdf', file: undefined } as DocumentPickerAsset;
+          let ok = false;
+          for (let attempt = 0; attempt < 2 && !ok && !abort.current.signal.aborted; attempt++) {
+            try {
+              const { booklet } = await convertFile(asset, { ...opts, bytes: piece.bytes, subjectId, unlimited: app.canUpload, topics: topicsText ? topicsCount : null, shorten }, abort.current.signal, (stage) => {
+                if (stage === 'images') setState((st) => ({ ...st, step: Math.max(st.step, 4), retrying: false }));
+                if (stage === 'retrying') setState((st) => ({ ...st, step: 2, retrying: true }));
+              });
+              const named = { ...booklet, title: `${base} — ${IS_AR ? 'الجزء' : 'Part'} ${label}: ${booklet.title}`.slice(0, 180) };
+              app.addImported(named);
+              ids.push(named.id);
+              if (publish) {
+                const out = await publishBooklet(named, []);
+                app.markPublished(out);
+                // Keep the parts in order for students.
+                const cur = app.catalog.order[subjectId] ?? [];
+                await saveCatalog(app, { ...app.catalog, order: { ...app.catalog.order, [subjectId]: [...cur.filter((x) => !ids.includes(x)), ...ids] } }).catch(() => {});
+              }
+              ok = true;
+            } catch (e) {
+              log('error', 'upload', `Part ${label} failed`, { error: (e as Error).message });
+            }
+          }
+          if (!ok) failed.push(k);
+        }
+        done++;
+        setParts({ k, total: ranges.length, from: r.from, to: r.to, done, failed: [...failed] });
+      }
+      const msg = failed.length
+        ? IS_AR
+          ? `انتهى: ${ids.length} جزءاً جاهزاً. فشلت الأجزاء: ${[...new Set(failed)].join('، ')}. أعد رفع الملف واختر «ابدأ من الجزء» لإكمالها.`
+          : `Finished: ${ids.length} parts ready. These parts failed: ${[...new Set(failed)].join(', ')}. Upload the file again and use “Start from part” to finish them.`
+        : IS_AR
+          ? `انتهى: ${ids.length} جزءاً جاهزاً${publish ? ' ومنشوراً للطلاب' : ''}.`
+          : `Finished: ${ids.length} parts ready${publish ? ' and published to students' : ''}.`;
+      if (Platform.OS === 'web') window.alert(msg);
+      else Alert.alert(IS_AR ? 'مصدر كبير' : 'Big source', msg);
+      router.replace({ pathname: '/subject/[id]', params: { id: subjectId } });
+    } catch (e) {
+      setState({ phase: 'error', error: (e as Error).message || 'Something went wrong. Please try again.', step: 0 });
+    } finally {
+      setParts(null);
+      await lock?.release().catch(() => {});
+    }
   };
 
   const build = async () => {
     if (!file) return;
+    if (splitting) return buildParts();
     setState({ phase: 'working', step: 0 });
     abort.current = new AbortController();
     // Up to two conversions (the app checks the first and may ask once more).
@@ -156,7 +260,9 @@ export default function ImportScreen() {
     }
   };
 
-  const subjects = [UPLOADS_SUBJECT, ...allCourseSubjects()];
+  // The subject chosen from the dashboard comes first; the master's section is included.
+  const targets = [UPLOADS_SUBJECT, ...allTargetSubjects()];
+  const subjects = preset ? [...targets.filter((s) => s.id === preset), ...targets.filter((s) => s.id !== preset)] : targets;
   const working = state.phase === 'working';
 
   return (
@@ -174,6 +280,20 @@ export default function ImportScreen() {
           <View style={[styles.zone, { backgroundColor: p.surface }]}>
             <ActivityIndicator color={p.primary} />
             <Txt weight="semibold" style={{ marginTop: 12 }} numberOfLines={1}>{file?.name}</Txt>
+            {parts ? (
+              <View style={{ alignSelf: 'stretch', marginTop: 12, gap: 6 }}>
+                <Txt weight="semibold" color={p.primary} style={{ textAlign: 'center' }}>
+                  {IS_AR ? `الجزء ${parts.k} من ${parts.total} · الصفحات ${parts.from}–${parts.to}` : `Part ${parts.k} of ${parts.total} · pages ${parts.from}–${parts.to}`}
+                </Txt>
+                <View style={[styles.partBar, { backgroundColor: p.surfaceAlt }]}>
+                  <View style={{ width: `${Math.round((parts.done / parts.total) * 100)}%`, height: '100%', backgroundColor: p.primary, borderRadius: 3 }} />
+                </View>
+                {parts.failed.length ? <Txt size={Type.tiny} color="#E5484D" style={{ textAlign: 'center' }}>{IS_AR ? `أجزاء فشلت: ${parts.failed.join('، ')}` : `Failed parts: ${parts.failed.join(', ')}`}</Txt> : null}
+                <Pressable onPress={() => abort.current?.abort()} style={{ alignSelf: 'center', padding: 6 }}>
+                  <Txt size={Type.tiny} muted>{IS_AR ? 'إيقاف بعد هذا الجزء' : 'Stop after this part'}</Txt>
+                </Pressable>
+              </View>
+            ) : null}
             <View style={{ marginTop: 14, gap: 8, alignSelf: 'stretch' }}>
               {STEPS.map((s, i) => (
                 <View key={s} style={styles.step}>
@@ -200,6 +320,7 @@ export default function ImportScreen() {
               <Txt weight="semibold" numberOfLines={1}>{file.name}</Txt>
               <Txt faint size={Type.tiny}>{file.size ? (file.size < 1024 * 1024 ? `${Math.max(1, Math.round(file.size / 1024))} KB` : `${(file.size / 1024 / 1024).toFixed(1)} MB`) : ''}</Txt>
             </View>
+            {pages ? <Txt faint size={Type.tiny}>{IS_AR ? `${pages} صفحة` : `${pages} pages`}</Txt> : null}
             <Pressable onPress={pick} hitSlop={8} style={styles.iconBtn} accessibilityLabel="Change file">
               <Icon as={RefreshCw} size={17} />
             </Pressable>
@@ -224,6 +345,33 @@ export default function ImportScreen() {
             </View>
           </Pressable>
         )}
+
+        {!working && splitting ? (
+          <View style={[styles.split, { backgroundColor: p.surface, borderColor: p.primary + '44' }]}>
+            <Txt weight="semibold">{IS_AR ? `مصدر كبير: ${pages} صفحة` : `Big source: ${pages} pages`}</Txt>
+            <Txt muted size={Type.small} style={{ lineHeight: 19 }}>
+              {IS_AR
+                ? `يُقسَّم على جهازك إلى ${partCount} جزءاً، كل جزء ملزمة مستقلة بالترتيب. أبقِ التطبيق مفتوحاً حتى ينتهي (قرابة دقيقة لكل جزء).`
+                : `It is cut on your device into ${partCount} parts; each part becomes its own booklet, in order. Keep the app open until it finishes (about a minute per part).`}
+            </Txt>
+            <View style={styles.splitRow}>
+              <Txt size={Type.small} style={{ flex: 1 }}>{IS_AR ? 'صفحات كل جزء' : 'Pages per part'}</Txt>
+              <TextInput value={perPart} onChangeText={(v) => setPerPart(v.replace(/[^0-9]/g, '').slice(0, 2))} keyboardType="number-pad" style={[styles.number, { width: 64, borderColor: p.border, color: p.text, fontFamily: Font.semibold }]} />
+            </View>
+            <View style={styles.splitRow}>
+              <Txt size={Type.small} style={{ flex: 1 }}>{IS_AR ? 'ابدأ من الجزء (لإكمال تحويل توقف)' : 'Start from part (to finish a stopped run)'}</Txt>
+              <TextInput value={startPart} onChangeText={(v) => setStartPart(v.replace(/[^0-9]/g, '').slice(0, 3))} keyboardType="number-pad" style={[styles.number, { width: 64, borderColor: p.border, color: p.text, fontFamily: Font.semibold }]} />
+            </View>
+            {!personal ? (
+              <Pressable onPress={() => setAutoPublish(!autoPublish)} style={styles.splitRow}>
+                <View style={[styles.check, { borderColor: autoPublish ? p.primary : p.border, backgroundColor: autoPublish ? p.primary : 'transparent' }]}>
+                  {autoPublish ? <Icon as={Check} size={12} color="#fff" stroke={2.4} /> : null}
+                </View>
+                <Txt size={Type.small} style={{ flex: 1 }}>{IS_AR ? 'انشر كل جزء للطلاب حين يجهز' : 'Publish each part to students when it is ready'}</Txt>
+              </Pressable>
+            ) : null}
+          </View>
+        ) : null}
 
         {!working ? (
           <>
@@ -386,6 +534,10 @@ const styles = StyleSheet.create({
   format: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 9, paddingVertical: 5, borderRadius: 999 },
   fileRow: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 12, borderRadius: 20 },
   fileIcon: { width: 40, height: 40, borderRadius: 20, alignItems: 'center', justifyContent: 'center' },
+  partBar: { height: 6, borderRadius: 3, overflow: 'hidden' },
+  split: { borderRadius: 20, borderWidth: 1, padding: 16, gap: 10, marginTop: 12 },
+  splitRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  check: { width: 22, height: 22, borderRadius: 7, borderWidth: 1.5, alignItems: 'center', justifyContent: 'center' },
   iconBtn: { width: 34, height: 34, alignItems: 'center', justifyContent: 'center' },
   subject: { width: 116, alignItems: 'center', gap: 6, padding: 8, borderRadius: 18, borderWidth: 1.5 },
   choice: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 14, borderRadius: 20, borderWidth: 1.5 },

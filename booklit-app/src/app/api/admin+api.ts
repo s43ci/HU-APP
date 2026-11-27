@@ -23,6 +23,7 @@ import {
   type PlanConfig,
   type SubRequest,
 } from '@/server/supa';
+import { adStats, cleanAds, getAds } from '@/server/ads';
 import { DEFAULT_LIMITS, foldUsage, getLimits, mediaBytes, monthUsage, totals, type Limits } from '@/server/usage';
 
 /**
@@ -221,7 +222,8 @@ export const POST = handle(async (request) => {
       await requirePerm(request, 'content');
       const c = (b.catalog ?? {}) as Record<string, unknown>;
       const id = (v: unknown) => str(v, 60).replace(/[^\w-]/g, '');
-      const stage = (v: unknown) => (typeof v === 'string' && /^stage[1-5]$/.test(v) ? v : 'stage1');
+      const stage = (v: unknown) => (typeof v === 'string' && /^(stage[1-5]|master)$/.test(v) ? v : 'stage1');
+      const hex = (v: unknown) => (typeof v === 'string' && /^#[0-9a-fA-F]{6}$/.test(v) ? v : '');
       const arr = (v: unknown, max: number) => (Array.isArray(v) ? v.slice(0, max) : []);
       const catalog = {
         subjects: arr(c.subjects, 200)
@@ -231,13 +233,26 @@ export const POST = handle(async (request) => {
             id: id(x.id),
             name: str(x.name, 80),
             stageId: stage(x.stageId),
-            color: '#493BEA',
+            color: hex(x.color),
             icon: 'book',
+            // Master's section: national exam subject, or a department of a master university.
+            ...(stage(x.stageId) === 'master' ? { group: x.group === 'exam' ? 'exam' : 'dept', parentId: id(x.parentId) || undefined } : {}),
             isFree: x.isFree !== false,
             description: str(x.description, 200),
             image: /^https:\/\//.test(String(x.image ?? '')) ? str(x.image, 500) : undefined,
           })),
         hiddenSubjects: arr(c.hiddenSubjects, 300).map(id).filter(Boolean),
+        masterUnis: arr(c.masterUnis, 60)
+          .map((x) => x as Record<string, unknown>)
+          .filter((x) => id(x.id) && str(x.name, 100))
+          .map((x) => ({ id: id(x.id), name: str(x.name, 100) })),
+        // Colours the admin chose for built-in subjects (subject id -> colour).
+        colors: Object.fromEntries(
+          Object.entries((c.colors ?? {}) as Record<string, unknown>)
+            .slice(0, 300)
+            .map(([k, v]) => [id(k), hex(v)])
+            .filter(([k, v]) => k && v),
+        ),
         order: Object.fromEntries(
           Object.entries((c.order ?? {}) as Record<string, unknown>)
             .slice(0, 300)
@@ -263,6 +278,21 @@ export const POST = handle(async (request) => {
       };
       await putJson('config/catalog.json', catalog);
       return json({ catalog });
+    }
+    // ----- home-screen ads -----
+    case 'ads.get': {
+      await requirePerm(request, 'content');
+      return json({ ads: await getAds() });
+    }
+    case 'ads.save': {
+      await requirePerm(request, 'content');
+      const ads = cleanAds(b.ads);
+      await putJson('config/ads.json', ads);
+      return json({ ads });
+    }
+    case 'ads.stats': {
+      await requirePerm(request, 'content');
+      return json({ stats: await adStats() });
     }
     case 'universities.stats': {
       const me = await requireUser(request);

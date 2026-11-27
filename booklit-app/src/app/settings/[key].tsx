@@ -1,5 +1,5 @@
 import { router, useLocalSearchParams } from 'expo-router';
-import { Check, KeyRound, Monitor, Moon, RotateCcw, Send, Sun } from 'lucide-react-native';
+import { Check, GraduationCap, KeyRound, Monitor, Moon, RotateCcw, Send, Sun } from 'lucide-react-native';
 import { useEffect, useState } from 'react';
 import { Linking, Pressable, ScrollView, StyleSheet, Switch, View } from 'react-native';
 
@@ -9,7 +9,7 @@ import { TELEGRAM_URL, Type } from '@/constants/theme';
 import { Plans } from '@/components/plans';
 import { api, type Account as AccountT, type Session } from '@/lib/api';
 import { getBooklet, getSubject, getTopic, stages } from '@/data/content';
-import type { StageId } from '@/data/types';
+import type { Level } from '@/data/types';
 import { useApp, type Appearance } from '@/store/app-store';
 import { setLanguage, t as tt } from '@/i18n';
 
@@ -127,7 +127,7 @@ function Account() {
 function EditProfile() {
   const app = useApp();
   const [name, setName] = useState(app.profile?.name ?? '');
-  const [stageId, setStageId] = useState<StageId>(app.profile?.stageId ?? 'stage5');
+  const [stageId, setStageId] = useState<Level>(app.profile?.stageId ?? 'stage5');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   return (
@@ -139,6 +139,7 @@ function EditProfile() {
         {stages.map((s) => (
           <Chip key={s.id} label={s.name} active={stageId === s.id} onPress={() => setStageId(s.id)} />
         ))}
+        <Chip label="Master" icon={GraduationCap} active={stageId === 'master'} onPress={() => setStageId('master')} />
       </View>
       {error ? <Txt size={Type.small} color="#E5484D">{error}</Txt> : null}
       <Button

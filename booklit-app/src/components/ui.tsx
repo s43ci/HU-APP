@@ -231,13 +231,18 @@ export function SubjectThumb({ subjectId, size, width, height, radius = 16, lock
   const w = width ?? size ?? 56;
   const h = height ?? size ?? 56;
   const iconSize = Math.min(typeof w === 'number' ? w : h, h) * 0.36;
+  // The subject's official colour (src/data/colors.ts): tint, icon and a thin band under pictures.
+  const color = getSubject(subjectId)?.color ?? p.primary;
   return (
-    <View style={{ width: w, height: h, borderRadius: radius, overflow: 'hidden', backgroundColor: p.primarySoft }}>
+    <View style={{ width: w, height: h, borderRadius: radius, overflow: 'hidden', backgroundColor: withAlpha(color, 0.14) }}>
       {custom || v.image ? (
-        <Image source={custom ? { uri: custom } : v.image} style={StyleSheet.absoluteFill} contentFit="cover" transition={150} />
+        <>
+          <Image source={custom ? { uri: custom } : v.image} style={StyleSheet.absoluteFill} contentFit="cover" transition={150} />
+          <View style={{ position: 'absolute', left: 0, right: 0, bottom: 0, height: Math.max(3, h * 0.05), backgroundColor: color }} />
+        </>
       ) : (
         <View style={[StyleSheet.absoluteFill, { alignItems: 'center', justifyContent: 'center' }]}>
-          <Icon as={v.icon} size={iconSize} color={p.primary} stroke={1.4} />
+          <Icon as={v.icon} size={iconSize} color={color} stroke={1.4} />
         </View>
       )}
       {locked ? (

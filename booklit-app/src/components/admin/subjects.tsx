@@ -3,6 +3,7 @@ import { useState } from 'react';
 import { ActivityIndicator, Modal, Pressable, StyleSheet, TextInput, View } from 'react-native';
 
 import { Brand, Font, Type } from '@/constants/theme';
+import { STAGE_COLORS } from '@/data/colors';
 import { bookletsOf, builtinBooklet, getSubject, stageName, stages, subjects } from '@/data/content';
 import type { Catalog, StageId, Subject } from '@/data/types';
 import { t as tt } from '@/i18n';
@@ -77,20 +78,21 @@ export function Subjects() {
       </Card>
       {error ? <Txt size={Type.small} color="#E5484D">{error}</Txt> : null}
 
-      {stages.map((st) => {
+      {[...stages, { id: 'master' as const, name: 'Master' }].map((st) => {
         const list = subjects.filter((s) => s.stageId === st.id && s.id !== 'uploads');
+        if (st.id === 'master' && !list.length) return null;
         return (
           <View key={st.id} style={{ gap: 8 }}>
             <View style={styles.line}>
               <Txt weight="semibold" size={Type.small} muted style={{ flex: 1, marginTop: 6 }}>{st.name}</Txt>
-              {canContent ? (
+              {canContent && st.id !== 'master' ? (
                 <Pressable onPress={() => setAdding(adding === st.id ? null : st.id)} style={[styles.pill, { backgroundColor: p.primarySoft }]}>
                   <Icon as={Plus} size={14} color={p.primary} />
                   <Txt weight="semibold" size={Type.tiny} color={p.primary}>Add subject</Txt>
                 </Pressable>
               ) : null}
             </View>
-            {adding === st.id ? <AddSubject stageId={st.id} onDone={() => setAdding(null)} /> : null}
+            {st.id !== 'master' && adding === st.id ? <AddSubject stageId={st.id} onDone={() => setAdding(null)} /> : null}
             {list.map((s) => {
               const level = accessOf(s.id, s.isFree, app.subjectAccess);
               return (
@@ -113,6 +115,21 @@ export function Subjects() {
                       </>
                     ) : null}
                   </View>
+                  {canContent ? (
+                    <View style={[styles.line, { gap: 8 }]}>
+                      <Txt faint size={Type.tiny} style={{ flex: 1 }}>{tt('Official colour')}</Txt>
+                      {(STAGE_COLORS[st.id] ?? []).map((c) => (
+                        <Pressable
+                          key={c}
+                          disabled={!!busy}
+                          hitSlop={3}
+                          onPress={() => void run(s.id, () => saveCatalog(app, { ...cat, colors: { ...cat.colors, [s.id]: c } }))}
+                          style={[styles.colorDot, { backgroundColor: c, borderColor: s.color === c ? p.text : 'transparent' }]}
+                          accessibilityLabel={c}
+                        />
+                      ))}
+                    </View>
+                  ) : null}
                   <View pointerEvents={canAccess && !busy ? 'auto' : 'none'} style={{ opacity: canAccess ? 1 : 0.6 }}>
                     <Seg<Level>
                       value={level}
@@ -199,7 +216,7 @@ function AddSubject({ stageId, onDone }: { stageId: StageId; onDone: () => void 
     try {
       const id = slug(name);
       const url = image ? await uploadImage(image, `subject-${id}`) : undefined;
-      const subject: Subject = { id, name: name.trim(), stageId, color: '#493BEA', icon: 'book', isFree: true, description: '', image: url };
+      const subject: Subject = { id, name: name.trim(), stageId, color: '', icon: 'book', isFree: true, description: '', image: url };
       await saveCatalog(app, { ...app.catalog, subjects: [...app.catalog.subjects, subject] });
       onDone();
     } catch (e) {
@@ -240,7 +257,7 @@ function SubjectPreview({ uri }: { uri: string }) {
 }
 
 /** Put a subject's booklets in order with up/down arrows. Saved straight away for every student. */
-function OrderSheet({ subject, onClose }: { subject: Subject | null; onClose: () => void }) {
+export function OrderSheet({ subject, onClose }: { subject: Subject | null; onClose: () => void }) {
   'use no memo'; // reads the shared content lists, which change when the catalog is saved
   const app = useApp();
   const p = app.palette;
@@ -300,6 +317,7 @@ function OrderSheet({ subject, onClose }: { subject: Subject | null; onClose: ()
 }
 
 const styles = StyleSheet.create({
+  colorDot: { width: 22, height: 22, borderRadius: 11, borderWidth: 2 },
   line: { flexDirection: 'row', alignItems: 'center', gap: 10 },
   pill: { flexDirection: 'row', alignItems: 'center', gap: 5, paddingHorizontal: 12, paddingVertical: 7, borderRadius: 999 },
   iconBtn: { width: 34, height: 34, alignItems: 'center', justifyContent: 'center' },

@@ -35,7 +35,7 @@ export const PATCH = handle(async (request) => {
     if (name.length < 2) throw new HttpError(400, 'Please write your full name.');
     meta.name = name;
   }
-  if (b.stageId && /^stage[1-5]$/.test(b.stageId)) meta.stageId = b.stageId;
+  if (b.stageId && /^(stage[1-5]|master)$/.test(b.stageId)) meta.stageId = b.stageId;
   if (typeof b.universityId === 'string') meta.universityId = b.universityId.replace(/[^\w-]/g, '').slice(0, 60);
   return json({ account: await updateUser(me.id, { meta }) });
 });

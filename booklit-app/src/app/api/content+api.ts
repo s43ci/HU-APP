@@ -1,3 +1,5 @@
+import { getAds } from '@/server/ads';
+import { withMasterDefaults } from '@/server/masters';
 import { getJson, handle, json, optionsHandler } from '@/server/supa';
 
 /**
@@ -16,11 +18,12 @@ export const GET = handle(async (request) => {
     return data ? json(data) : json({ error: 'Not found' }, 404);
   }
   if (url.searchParams.get('mcqs')) return json(await getJson('content/mcqs.json', { updatedAt: 0, mcqs: [] }));
-  const [index, access, hidden, catalog] = await Promise.all([
+  const [index, access, hidden, catalog, ads] = await Promise.all([
     getJson('content/index.json', { updatedAt: 0, booklets: [] }),
     getJson<Record<string, string>>('config/subjects.json', {}),
     getJson<string[]>('config/hidden.json', []),
-    getJson('config/catalog.json', {}),
+    getJson<Record<string, unknown>>('config/catalog.json', {}),
+    getAds(),
   ]);
-  return json({ ...index, access, hidden, catalog });
+  return json({ ...index, access, hidden, catalog: withMasterDefaults(catalog), ads: ads.filter((a) => a.active) });
 });
