@@ -5,7 +5,7 @@
  * the prompt written for it; the app output format is always added. MCQs are written for every topic.
  */
 import { AiError, runAi, type AiResult, type GSchema } from '@/server/ai';
-import { geminiPart, readUpload } from '@/server/upload';
+import { geminiPart, readUpload, type Upload } from '@/server/upload';
 import { appFormat, ENKIDU_PROMPT, lengthRule } from '@/server/prompt';
 import { countWords, measureBooklet } from '@/lib/length-check';
 import { aiGate } from '@/server/supa';
@@ -77,15 +77,64 @@ export function OPTIONS() {
   return new Response(null, { headers: CORS });
 }
 
+/**
+ * The conversion can take minutes (the AI writes a whole booklet). Phone networks, proxies and the host
+ * drop a connection that stays silent for a while (the app then only saw "the server took too long"), so
+ * the answer starts at once and a blank (harmless JSON whitespace) is sent every few seconds until the
+ * booklet is ready. Whatever happens, the last bytes are JSON: the booklet, or { error, status }.
+ */
+function keepAlive(work: () => Promise<Response>): Response {
+  const enc = new TextEncoder();
+  const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
+  const w = writable.getWriter();
+  const beat = (ch: string) => w.write(enc.encode(ch)).catch(() => {});
+  void beat(' ');
+  const timer = setInterval(() => void beat(' '), 7000);
+  void (async () => {
+    let body: string;
+    try {
+      const r = await work();
+      body = await r.text();
+      // The status of a failure moves into the body (the HTTP status is already 200 by now).
+      if (r.status >= 400) {
+        try {
+          body = JSON.stringify({ ...(JSON.parse(body) as object), status: r.status });
+        } catch {
+          body = JSON.stringify({ error: `The conversion failed (${r.status}). Please try again.`, status: r.status });
+        }
+      }
+    } catch (e) {
+      body = JSON.stringify({ error: 'The conversion stopped unexpectedly. Please try again.', detail: String((e as Error)?.message ?? e).slice(0, 300), status: 500 });
+    }
+    clearInterval(timer);
+    await beat(body);
+    await w.close().catch(() => {});
+  })();
+  // An event-stream type with no transformation: proxies and compression layers pass it on as it is written
+  // instead of holding it until the end (the body is still the JSON the app reads).
+  return new Response(readable, {
+    status: 200,
+    headers: { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store, no-transform', 'Content-Encoding': 'identity', 'X-Accel-Buffering': 'no', ...CORS },
+  });
+}
+
 export async function POST(request: Request) {
   const gate = await aiGate(request, 'files');
   if (gate.denied) return gate.denied;
   const key = process.env.GEMINI_API_KEY;
   if (!key) return json({ error: 'The conversion service is not configured.' }, 500);
 
-  const read = await readUpload(request);
+  let read: Awaited<ReturnType<typeof readUpload>>;
+  try {
+    read = await readUpload(request);
+  } catch (e) {
+    return json({ error: 'Could not read the uploaded file. Please try again.', detail: String((e as Error)?.message ?? e).slice(0, 200) }, 400);
+  }
   if (!read.ok) return json({ error: read.error }, read.status);
-  const upload = read.upload;
+  return keepAlive(() => convert(read.upload, gate.staff, key));
+}
+
+async function convert(upload: Upload, staff: boolean, key: string): Promise<Response> {
   const { name, options } = upload;
   const perTopic = Math.min(8, Math.max(2, Number(options.questionsPerTopic) || 4));
   const n = Math.round(Number(options.topics));
@@ -114,7 +163,7 @@ export async function POST(request: Request) {
   let out: AiResult;
   try {
     out = await runAi({
-      staff: gate.staff,
+      staff,
       kind: 'import',
       system: prompt,
       messages: [{ role: 'user', text: topics ? `Convert this file into the booklet JSON with exactly ${topics} topics.` : 'Convert this file into the booklet JSON.' }],

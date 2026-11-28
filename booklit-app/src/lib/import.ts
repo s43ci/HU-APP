@@ -51,6 +51,10 @@ export type ImportOptions = {
   bytes?: Uint8Array;
 };
 
+/** Marks a failure caused by the connection or the host (not by the file), which is worth sending again. */
+const retryable = (e: Error) => Object.assign(e, { retryable: true });
+const isRetryable = (e: unknown) => !!(e as { retryable?: boolean })?.retryable;
+
 function bytesToBase64(bytes: Uint8Array) {
   let bin = '';
   for (let i = 0; i < bytes.length; i += 0x8000) bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
@@ -123,22 +127,37 @@ export async function postFile<T>(path: string, asset: DocumentPickerAsset, opti
   } catch (e) {
     if ((e as Error).name === 'AbortError') throw e;
     logError(area, e, { ...meta, step: 'network' });
-    throw new Error(`Network problem: ${(e as Error).message}. Check your internet connection and try again.`);
+    throw retryable(new Error(`Network problem: ${(e as Error).message}. Check your internet connection and try again.`));
   }
-  const raw = await res.text().catch(() => '');
-  let out: T & { error?: string; detail?: string };
+  // The answer may arrive slowly (blanks first, then the JSON): a connection that drops half-way is a failure to retry.
+  let raw: string;
+  try {
+    raw = await res.text();
+  } catch (e) {
+    if ((e as Error).name === 'AbortError') throw e;
+    logError(area, e, { ...meta, step: 'read-response', status: res.status, ms: Date.now() - started });
+    throw retryable(new Error('The connection was interrupted while the booklet was being built. Trying again…'));
+  }
+  let out: T & { error?: string; detail?: string; status?: number };
+  let parsed = true;
   try {
     out = JSON.parse(raw) as typeof out;
   } catch {
-    // Not from BOOKLIT's server: keep the start of the page for the error log.
+    parsed = false;
+    // Not from BOOKLIT's server (or cut off): keep the start of the page for the error log.
     out = { detail: raw.replace(/\s+/g, ' ').slice(0, 200) } as typeof out;
   }
-  if (!res.ok || out.error) {
+  const status = out.status ?? res.status;
+  if (!res.ok || out.error || !parsed) {
+    const hostFailure = !out.error && (!parsed || [500, 502, 503, 504, 520, 522, 524].includes(status));
     const msg =
       out.error ??
-      (res.status === 504 || res.status === 503 ? 'The server took too long with this file. Please try again; if it keeps failing, split the file into parts.' : `Upload failed (${res.status}).`);
-    log('error', area, out.error ?? `HTTP ${res.status}`, { ...meta, status: res.status, detail: out.detail, ms: Date.now() - started });
-    throw new Error(msg);
+      (hostFailure
+        ? `The server stopped before finishing (HTTP ${status}${raw.trim() ? '' : ', empty reply'}). Please try again; if it keeps failing, split the file into parts.`
+        : `Upload failed (${status}).`);
+    log('error', area, out.error ?? `HTTP ${status}`, { ...meta, status, detail: out.detail, ms: Date.now() - started });
+    const err = new Error(msg);
+    throw hostFailure ? retryable(err) : err;
   }
   log('info', area, 'Done', { ...meta, ms: Date.now() - started });
   return out;
@@ -163,7 +182,7 @@ export async function convertFile(
   const textPages = source ? source.pages.filter((t) => countWords(t) >= 25).length / Math.max(1, source.pages.length) : 0;
   const shorten = options.shorten ?? 0;
   type Reply = { booklet: ServerBooklet; truncated?: boolean; length?: LengthCheck | null; via?: string };
-  const send = (extra: Record<string, unknown>) =>
+  const sendOnce = (extra: Record<string, unknown>) =>
     postFile<Reply>(
       '/api/import',
       asset,
@@ -172,6 +191,18 @@ export async function convertFile(
       signal,
       bytes,
     );
+  // A dropped connection or a host failure is tried again (twice), so a blip never reaches the student.
+  const send = async (extra: Record<string, unknown>) => {
+    for (let attempt = 1; ; attempt++) {
+      try {
+        return await sendOnce(extra);
+      } catch (e) {
+        if (!isRetryable(e) || attempt >= 3 || signal?.aborted) throw e;
+        log('warn', 'upload', `Sending again (attempt ${attempt + 1} of 3)`, { reason: (e as Error).message });
+        await new Promise((r) => setTimeout(r, 2500 * attempt));
+      }
+    }
+  };
   const check = (r: Reply) => (sourceText ? measureBooklet(r.booklet, { words: null, text: sourceText }, shorten) : (r.length ?? null));
   let data = await send({});
   let length = check(data);
