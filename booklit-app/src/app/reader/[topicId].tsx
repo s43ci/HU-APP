@@ -111,7 +111,7 @@ export default function Reader() {
   const scrollRef = useRef<ScrollViewInstance>(null);
   const [chrome] = useState(() => new Animated.Value(1));
   const [chromeOn, setChromeOn] = useState(true);
-  const track = useRef({ lastY: 0, maxY: 0, atTop: false, atBottom: false, lastSave: 0, touchX: 0, touchY: 0, touchT: 0, wordTapAt: 0, blockY: [] as number[] });
+  const track = useRef({ lastY: 0, maxY: 0, startY: 0, atTop: false, atBottom: false, lastSave: 0, touchX: 0, touchY: 0, touchT: 0, wordTapAt: 0, blockY: [] as number[] });
   const [sheet, setSheet] = useState<SheetKind>(null);
   const [searchOpen, setSearchOpen] = useState(false);
   const [query, setQuery] = useState('');
@@ -250,6 +250,8 @@ export default function Reader() {
     t.touchX = at.x;
     t.touchY = at.y;
     t.touchT = clock();
+    // Remember where the page was when the finger touched down.
+    t.startY = t.lastY;
     t.atTop = t.lastY <= 4;
     t.atBottom = t.lastY >= t.maxY - 4;
   };
@@ -269,8 +271,10 @@ export default function Reader() {
         if (!forward && prev) return goTopic(prev.id);
       }
       if (vertical && (swipe === 'both' || swipe === 'vertical')) {
-        if (dy < 0 && t.atBottom && next) return goTopic(next.id);
-        if (dy > 0 && t.atTop && t.lastY <= 4 && prev) return goTopic(prev.id);
+        // Turn only when the page was already at its end and did not move: a scroll inside the page is never a turn.
+        const scrolled = Math.abs(t.lastY - t.startY) > 4;
+        if (!scrolled && dy < 0 && t.atBottom && next) return goTopic(next.id);
+        if (!scrolled && dy > 0 && t.atTop && prev) return goTopic(prev.id);
       }
     }
     const moved = Math.abs(dx) + Math.abs(dy);
