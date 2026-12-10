@@ -875,6 +875,12 @@ export const AR: Record<string, string> = {
   'No account with this email yet. Create it here.': 'لا يوجد حساب بهذا الإيميل. أنشئه من هنا.',
   'Create admin': 'إنشاء المدير',
   'Student': 'طالب',
+  'Add moderator by email': 'إضافة مشرف بالإيميل',
+  'Add a moderator by email': 'إضافة مشرف بالإيميل',
+  'Make moderator': 'رفع إلى مشرف',
+  'Create moderator': 'إنشاء المشرف',
+  'Already a moderator': 'مشرف مسبقاً',
+  'Already an admin (has every permission)': 'مدير مسبقاً (يملك كل الصلاحيات)',
 };
 
 /** Templates for strings that contain numbers. */

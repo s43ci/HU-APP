@@ -308,13 +308,40 @@ export const POST = handle(async (request) => {
       const users = await listUsers();
       return json({ staff: users.filter((u) => u.kind !== 'student') });
     }
+    case 'staff.search': {
+      // Find students by name or email (to make one a moderator). Admins and moderators are not listed.
+      await requirePerm(request, 'admin');
+      const q = str(b.q, 80).toLowerCase();
+      const hits = (await listUsers())
+        .filter((u) => u.kind === 'student' && !u.blocked)
+        .filter((u) => !q || u.email.toLowerCase().includes(q) || u.name.toLowerCase().includes(q))
+        .sort((a, c) => c.createdAt.localeCompare(a.createdAt));
+      return json({ users: hits.slice(0, 25), total: hits.length });
+    }
+    case 'staff.lookup': {
+      // Does this email already have an account? (the add-moderator form shows a different screen for each answer)
+      await requirePerm(request, 'admin');
+      const email = str(b.email, 120).toLowerCase();
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json({ state: 'invalid' });
+      const user = (await listUsers()).find((u) => u.email.toLowerCase() === email);
+      return json({ state: !user ? 'none' : user.kind === 'admin' ? 'admin' : user.kind === 'staff' ? 'staff' : 'user', user: user ?? null });
+    }
     case 'staff.create': {
       await requirePerm(request, 'admin');
       const email = str(b.email, 120).toLowerCase();
       const password = typeof b.password === 'string' ? b.password : '';
       const name = str(b.name, 60);
-      if (name.length < 2) throw new HttpError(400, 'Please write the name.');
       if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new HttpError(400, 'Please enter a valid email.');
+      // An email that already has an account is simply made a moderator (its password and details stay as they are).
+      const existing = (await listUsers()).find((u) => u.email.toLowerCase() === email);
+      if (existing) {
+        if (existing.kind === 'admin' || existing.kind === 'staff') return json({ staff: existing, existing: true });
+        if (existing.blocked) throw new HttpError(400, 'This account is suspended. Unsuspend it first.');
+        const staff = await updateUser(existing.id, { app: { kind: 'staff', plan: 'premium', planUntil: null, perms: cleanPerms(b.perms) } });
+        return json({ staff, existing: true });
+      }
+      // A new person: the name and a password are needed to make the account.
+      if (name.length < 2) throw new HttpError(400, 'Please write the name.');
       if (password.length < 8) throw new HttpError(400, 'Password must be at least 8 characters.');
       const acc = await createUser(email, password, { name, stageId: 'stage5' }, { kind: 'staff', plan: 'premium', perms: cleanPerms(b.perms) });
       return json({ staff: acc });
@@ -330,63 +357,6 @@ export const POST = handle(async (request) => {
       const password = typeof b.password === 'string' && b.password ? b.password : undefined;
       if (password && password.length < 8) throw new HttpError(400, 'Password must be at least 8 characters.');
       return json({ staff: await updateUser(target.id, { app, password }) });
-    }
-    // ----- admins (admin only): make one from a student, create one, or take the role back -----
-    case 'admins.search': {
-      await requirePerm(request, 'admin');
-      const q = str(b.q, 80).toLowerCase();
-      const users = (await listUsers()).filter((u) => u.kind !== 'admin');
-      const hits = users
-        .filter((u) => !q || u.email.toLowerCase().includes(q) || u.name.toLowerCase().includes(q))
-        .sort((a, c) => c.createdAt.localeCompare(a.createdAt));
-      return json({ users: hits.slice(0, 25), total: hits.length });
-    }
-    case 'admins.lookup': {
-      // Does this email already have an account? (the add-admin form shows a different screen for each answer)
-      await requirePerm(request, 'admin');
-      const email = str(b.email, 120).toLowerCase();
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return json({ state: 'invalid' });
-      const user = (await listUsers()).find((u) => u.email.toLowerCase() === email);
-      return json({ state: !user ? 'none' : user.kind === 'admin' ? 'admin' : 'user', user: user ?? null });
-    }
-    case 'admins.promote': {
-      const me = await requirePerm(request, 'admin');
-      const target = toAccount(await getUserById(str(b.id, 80)));
-      // Already an admin: nothing to do (no complaint).
-      if (target.kind === 'admin') return json({ admin: target });
-      if (target.blocked) throw new HttpError(400, 'This account is suspended. Unsuspend it first.');
-      const admin = await updateUser(target.id, { app: { kind: 'admin', plan: 'premium', planUntil: null, perms: [], promotedBy: me.id } });
-      return json({ admin });
-    }
-    case 'admins.create': {
-      const me = await requirePerm(request, 'admin');
-      const email = str(b.email, 120).toLowerCase();
-      const password = typeof b.password === 'string' ? b.password : '';
-      const name = str(b.name, 60);
-      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new HttpError(400, 'Please enter a valid email.');
-      // An email that already has an account is simply made an admin (its password and details stay as they are).
-      const existing = (await listUsers()).find((u) => u.email.toLowerCase() === email);
-      if (existing) {
-        if (existing.kind === 'admin') return json({ admin: existing, existing: true });
-        if (existing.blocked) throw new HttpError(400, 'This account is suspended. Unsuspend it first.');
-        const admin = await updateUser(existing.id, { app: { kind: 'admin', plan: 'premium', planUntil: null, perms: [], promotedBy: me.id } });
-        return json({ admin, existing: true });
-      }
-      // A new person: the name and a password are needed to make the account.
-      if (name.length < 2) throw new HttpError(400, 'Please write the name.');
-      if (password.length < 8) throw new HttpError(400, 'Password must be at least 8 characters.');
-      const admin = await createUser(email, password, { name, stageId: 'stage5' }, { kind: 'admin', plan: 'premium', promotedBy: me.id });
-      return json({ admin });
-    }
-    case 'admins.demote': {
-      const me = await requirePerm(request, 'admin');
-      const raw = await getUserById(str(b.id, 80));
-      const target = toAccount(raw);
-      if (target.kind !== 'admin') throw new HttpError(400, 'Not an admin.');
-      if (target.id === me.id) throw new HttpError(403, 'You cannot remove your own admin role.');
-      // The original admin account is protected: only admins made from the dashboard can be taken back.
-      if (!target.promoted) throw new HttpError(403, 'The original admin account cannot be changed.');
-      return json({ user: await updateUser(target.id, { app: { kind: 'student', perms: [], promotedBy: null } }) });
     }
     case 'staff.remove': {
       const me = await requirePerm(request, 'admin');

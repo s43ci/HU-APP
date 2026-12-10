@@ -1,4 +1,4 @@
-import { Check, Crown, KeyRound, Search, ShieldPlus, Trash2, UserCog, UserPlus, X } from 'lucide-react-native';
+import { Check, KeyRound, Search, ShieldPlus, Trash2, UserCog, UserPlus, X } from 'lucide-react-native';
 import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, TextInput, View } from 'react-native';
 
@@ -22,7 +22,8 @@ const strongPassword = () => {
 export function Staff() {
   const { palette: p } = useApp();
   const [list, setList] = useState<Account[] | null>(null);
-  const [adding, setAdding] = useState(false);
+  // null = closed; 'email' = the add form (optionally with an email already chosen); 'find' = search the students.
+  const [adding, setAdding] = useState<null | { mode: 'email'; email?: string } | { mode: 'find' }>(null);
   const [editing, setEditing] = useState<string | null>(null);
   const [error, setError] = useState('');
 
@@ -42,12 +43,11 @@ export function Staff() {
       <Card style={{ padding: 16, gap: 4 }}>
         <Txt weight="semibold">Moderators</Txt>
         <Txt muted size={Type.small} style={{ lineHeight: 20 }}>
-          Give your team their own sign-in and choose exactly what each one can do. Only admins can add or remove moderators.
+          Give your team their own sign-in and choose exactly what each one can do. Only you (the admin) can add or remove moderators.
         </Txt>
       </Card>
 
       {error ? <Txt size={Type.small} color="#E5484D">{error}</Txt> : null}
-      {list ? <Admins admins={list.filter((x) => x.kind === 'admin')} onChange={(a, removed) => (removed ? setList((l) => (l ? l.map((x) => (x.id === a.id ? a : x)) : l)) : setList((l) => (l ? [...l.filter((x) => x.id !== a.id), a] : l)))} /> : null}
       {!list ? (
         <ActivityIndicator color={p.primary} style={{ marginTop: 30 }} />
       ) : (
@@ -75,281 +75,19 @@ export function Staff() {
                 </Card>
               ),
             )}
-          {adding ? (
-            <AddStaff onDone={(a) => { if (a) replace(a); setAdding(false); }} />
+          {adding?.mode === 'email' ? (
+            <AddStaff initialEmail={adding.email} onDone={(a) => { if (a) replace(a); setAdding(null); }} />
+          ) : adding?.mode === 'find' ? (
+            <FindStudent onPick={(email) => setAdding({ mode: 'email', email })} onClose={() => setAdding(null)} />
           ) : (
-            <Button label="Add moderator" icon={ShieldPlus} variant="primary" onPress={() => setAdding(true)} />
+            <View style={{ flexDirection: 'row', gap: 8 }}>
+              <Button label="Add moderator by email" icon={ShieldPlus} variant="primary" style={{ flex: 1 }} onPress={() => setAdding({ mode: 'email' })} />
+              <Button label="Find a student" icon={Search} variant="outline" style={{ flex: 1 }} onPress={() => setAdding({ mode: 'find' })} />
+            </View>
           )}
         </>
       )}
     </View>
-  );
-}
-
-/** Admins: the list, create a new one, or find a student / moderator and make them an admin. */
-function Admins({ admins, onChange }: { admins: Account[]; onChange: (a: Account, demoted?: boolean) => void }) {
-  const app = useApp();
-  const p = app.palette;
-  const [mode, setMode] = useState<null | 'promote' | 'create'>(null);
-  const [q, setQ] = useState('');
-  const [found, setFound] = useState<{ users: Account[]; total: number } | null>(null);
-  const [searching, setSearching] = useState(false);
-  const [busy, setBusy] = useState<string | null>(null);
-  const [error, setError] = useState('');
-
-  // Search as the admin types (and list the newest students when the box is empty).
-  useEffect(() => {
-    if (mode !== 'promote') return;
-    let alive = true;
-    const t = setTimeout(() => {
-      setSearching(true);
-      adm<{ users: Account[]; total: number }>('admins.search', { q })
-        .then((d) => alive && (setFound(d), setError('')))
-        .catch((e) => alive && setError((e as Error).message))
-        .finally(() => alive && setSearching(false));
-    }, q ? 300 : 0);
-    return () => {
-      alive = false;
-      clearTimeout(t);
-    };
-  }, [q, mode]);
-
-  const promote = async (u: Account) => {
-    if (!(await confirm('Make this person an admin?', `${u.name || u.email}\n${tt('An admin can do everything: students, prices, content, moderators and other admins.')}`, 'Make admin'))) return;
-    setBusy(u.id);
-    setError('');
-    try {
-      const d = await adm<{ admin: Account }>('admins.promote', { id: u.id });
-      onChange(d.admin);
-      setFound((f) => (f ? { users: f.users.filter((x) => x.id !== u.id), total: f.total - 1 } : f));
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(null);
-    }
-  };
-  const demote = async (a: Account) => {
-    if (!(await confirm('Remove this admin?', `${a.name || a.email}\n${tt('They become a normal student again.')}`, 'Remove', true))) return;
-    setBusy(a.id);
-    setError('');
-    try {
-      const d = await adm<{ user: Account }>('admins.demote', { id: a.id });
-      onChange(d.user, true);
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(null);
-    }
-  };
-
-  return (
-    <View style={{ gap: 10 }}>
-      <Card style={{ padding: 16, gap: 4 }}>
-        <Txt weight="semibold">Admins</Txt>
-        <Txt muted size={Type.small} style={{ lineHeight: 20 }}>
-          An admin can do everything. Create an account for a new admin, or find a student by name or email and make them an admin.
-        </Txt>
-      </Card>
-
-      {admins.map((a) => (
-        <Card key={a.id} style={{ padding: 14, flexDirection: 'row', alignItems: 'center', gap: 10 }}>
-          <View style={[styles.avatar, { backgroundColor: p.primarySoft }]}>
-            <Icon as={Crown} size={16} color={p.primary} />
-          </View>
-          <View style={{ flex: 1 }}>
-            <Txt weight="semibold" numberOfLines={1}>{a.name || a.email}</Txt>
-            <Txt muted size={Type.tiny} numberOfLines={1} selectable>{a.email}</Txt>
-          </View>
-          {a.id === app.account?.id ? <Tag label="You" color={p.primary} /> : null}
-          {a.promoted && a.id !== app.account?.id ? (
-            <Pressable disabled={busy === a.id} onPress={() => void demote(a)} hitSlop={8} accessibilityLabel={tt('Remove this admin?')}>
-              {busy === a.id ? <ActivityIndicator size="small" color={p.primary} /> : <Icon as={Trash2} size={17} color={Brand.danger} />}
-            </Pressable>
-          ) : !a.promoted ? (
-            <Tag label="Owner" color={p.textMuted} />
-          ) : null}
-        </Card>
-      ))}
-
-      {mode === null ? (
-        <View style={{ flexDirection: 'row', gap: 8 }}>
-          <Button label="Make a student admin" icon={Crown} variant="primary" style={{ flex: 1 }} onPress={() => setMode('promote')} />
-          <Button label="Add admin by email" icon={UserPlus} variant="outline" style={{ flex: 1 }} onPress={() => setMode('create')} />
-        </View>
-      ) : null}
-
-      {mode === 'promote' ? (
-        <Card style={{ padding: 14, gap: 12 }}>
-          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
-            <Txt weight="semibold" style={{ flex: 1 }}>Find a student</Txt>
-            <Pressable hitSlop={8} onPress={() => { setMode(null); setQ(''); setFound(null); }}>
-              <Icon as={X} size={18} color={p.textMuted} />
-            </Pressable>
-          </View>
-          <View style={[styles.search, { borderColor: p.border, backgroundColor: p.surface }]}>
-            {searching ? <ActivityIndicator size="small" color={p.primary} /> : <Icon as={Search} size={16} color={p.textMuted} />}
-            <TextInput
-              value={q}
-              onChangeText={setQ}
-              autoFocus
-              autoCapitalize="none"
-              autoCorrect={false}
-              placeholder={tt('Search by name or email')}
-              placeholderTextColor={p.textFaint}
-              style={[styles.searchInput, { color: p.text, fontFamily: Font.regular }]}
-            />
-          </View>
-          {error ? <Txt size={Type.small} color="#E5484D">{error}</Txt> : null}
-          {!found ? (
-            <ActivityIndicator color={p.primary} />
-          ) : found.users.length === 0 ? (
-            <Txt faint size={Type.small} style={{ textAlign: 'center', paddingVertical: 10 }}>No one matches this search.</Txt>
-          ) : (
-            <View style={{ opacity: searching ? 0.45 : 1 }}>
-              {found.users.map((u) => (
-                <View key={u.id} style={[styles.person, { borderColor: p.border }]}>
-                  <View style={{ flex: 1 }}>
-                    <Txt weight="medium" numberOfLines={1}>{u.name || u.email}</Txt>
-                    <Txt muted size={Type.tiny} numberOfLines={1} selectable>{u.email}</Txt>
-                  </View>
-                  {u.kind === 'staff' ? <Tag label="Moderator" color={p.primary} /> : null}
-                  {u.blocked ? <Tag label="Suspended" color={Brand.danger} /> : null}
-                  <Pressable disabled={busy === u.id || u.blocked} onPress={() => void promote(u)} style={[styles.promote, { backgroundColor: u.blocked ? p.surfaceAlt : p.ink, opacity: busy === u.id ? 0.6 : 1 }]}>
-                    {busy === u.id ? <ActivityIndicator size="small" color={p.onInk} /> : <Icon as={Crown} size={13} color={u.blocked ? p.textFaint : p.onInk} />}
-                    <Txt weight="semibold" size={Type.tiny} color={u.blocked ? p.textFaint : p.onInk}>Make admin</Txt>
-                  </Pressable>
-                </View>
-              ))}
-              {found.total > found.users.length ? (
-                <Txt faint size={Type.tiny} style={{ textAlign: 'center' }}>{tt('Showing the first')} {found.users.length} / {found.total}. {tt('Type more of the name or email to narrow it.')}</Txt>
-              ) : null}
-            </View>
-          )}
-        </Card>
-      ) : null}
-
-      {mode === 'create' ? <AddAdmin onDone={(a) => { if (a) onChange(a); setMode(null); }} /> : null}
-    </View>
-  );
-}
-
-/**
- * Add an admin by email. The form asks the server whether the email already has an account:
- * - an account that exists (student or moderator): it is made an admin at once, no password to make;
- * - no account yet: the name and a password are asked, and the account is created.
- */
-function AddAdmin({ onDone }: { onDone: (a: Account | null) => void }) {
-  const { palette: p } = useApp();
-  const [email, setEmail] = useState('');
-  const [name, setName] = useState('');
-  const [password, setPassword] = useState(strongPassword);
-  const [look, setLook] = useState<{ email: string; state: 'none' | 'user' | 'admin' | 'invalid'; user: Account | null } | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [error, setError] = useState('');
-  const [created, setCreated] = useState<Account | null>(null);
-
-  const clean = email.trim().toLowerCase();
-  const looking = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean) && look?.email !== clean;
-  useEffect(() => {
-    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) return;
-    let alive = true;
-    const t = setTimeout(() => {
-      adm<{ state: 'none' | 'user' | 'admin' | 'invalid'; user: Account | null }>('admins.lookup', { email: clean })
-        .then((d) => alive && setLook({ email: clean, ...d }))
-        .catch((e) => alive && setError((e as Error).message));
-    }, 400);
-    return () => {
-      alive = false;
-      clearTimeout(t);
-    };
-  }, [clean]);
-
-  const state = look && look.email === clean ? look.state : null;
-  const run = async (action: 'admins.promote' | 'admins.create', params: Record<string, unknown>) => {
-    setBusy(true);
-    setError('');
-    try {
-      const d = await adm<{ admin: Account }>(action, params);
-      if (action === 'admins.create' && state === 'none') setCreated(d.admin);
-      else onDone(d.admin);
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setBusy(false);
-    }
-  };
-
-  if (created)
-    return (
-      <Card style={{ padding: 16, gap: 8 }}>
-        <Txt weight="semibold" color={Brand.success}>Admin added</Txt>
-        <Txt muted size={Type.small}>Send these sign-in details to the new admin. They can change the password from their profile.</Txt>
-        <Txt selectable size={Type.small}>{tt('Email')}: {created.email}</Txt>
-        <Txt selectable size={Type.small}>{tt('Password')}: {password}</Txt>
-        <Button label="Done" icon={Check} variant="primary" onPress={() => onDone(created)} />
-      </Card>
-    );
-
-  return (
-    <Card style={{ padding: 16, gap: 12 }}>
-      <Txt weight="semibold">Add an admin by email</Txt>
-      <Field label="Email" value={email} onChangeText={(v) => { setEmail(v); setError(''); }} keyboardType="email-address" autoCapitalize="none" placeholder="name@example.com" />
-      {looking ? <ActivityIndicator color={p.primary} /> : null}
-
-      {/* This person already has an account: just make them an admin (nothing to type). */}
-      {state === 'user' && look?.user ? (
-        <>
-          <View style={[styles.person, { borderColor: p.border, borderBottomWidth: 0 }]}>
-            <View style={[styles.avatar, { backgroundColor: p.primarySoft }]}>
-              <Icon as={UserCog} size={16} color={p.primary} />
-            </View>
-            <View style={{ flex: 1 }}>
-              <Txt weight="semibold" numberOfLines={1}>{look.user.name || look.user.email}</Txt>
-              <Txt muted size={Type.tiny} numberOfLines={1}>{look.user.kind === 'staff' ? tt('Moderator') : tt('Student')}</Txt>
-            </View>
-          </View>
-          {error ? <Txt size={Type.small} color="#E5484D">{error}</Txt> : null}
-          <View style={{ flexDirection: 'row', gap: 8 }}>
-            <Button label="Cancel" icon={X} variant="outline" style={{ flex: 1 }} onPress={() => onDone(null)} />
-            <Button label={busy ? 'Adding…' : 'Make admin'} icon={Crown} variant="primary" style={{ flex: 1 }} disabled={busy} onPress={() => run('admins.promote', { id: look.user!.id })} />
-          </View>
-        </>
-      ) : null}
-
-      {/* Already an admin: nothing to do, and no complaint. */}
-      {state === 'admin' ? (
-        <>
-          <Txt size={Type.small} color={Brand.success}>✓ {tt('Already an admin')}</Txt>
-          <Button label="Done" icon={Check} variant="primary" onPress={() => onDone(null)} />
-        </>
-      ) : null}
-
-      {/* No account yet: a name and a password make one. */}
-      {state === 'none' ? (
-        <>
-          <Txt muted size={Type.small}>No account with this email yet. Create it here.</Txt>
-          <Field label="Full name" value={name} onChangeText={setName} autoCapitalize="words" />
-          <View>
-            <Field label="Password" value={password} onChangeText={setPassword} />
-            <Pressable onPress={() => setPassword(strongPassword())} hitSlop={8} style={styles.gen} accessibilityLabel={tt('New password')}>
-              <Icon as={KeyRound} size={17} />
-            </Pressable>
-          </View>
-          {error ? <Txt size={Type.small} color="#E5484D">{error}</Txt> : null}
-          <View style={{ flexDirection: 'row', gap: 8 }}>
-            <Button label="Cancel" icon={X} variant="outline" style={{ flex: 1 }} onPress={() => onDone(null)} />
-            <Button label={busy ? 'Adding…' : 'Create admin'} icon={UserPlus} variant="primary" style={{ flex: 1 }} disabled={busy || name.trim().length < 2 || password.length < 8} onPress={() => run('admins.create', { name, email: clean, password })} />
-          </View>
-        </>
-      ) : null}
-
-      {state === null && !looking ? (
-        <View style={{ flexDirection: 'row', gap: 8 }}>
-          <Button label="Cancel" icon={X} variant="outline" style={{ flex: 1 }} onPress={() => onDone(null)} />
-        </View>
-      ) : null}
-      {state === null && error ? <Txt size={Type.small} color="#E5484D">{error}</Txt> : null}
-    </Card>
   );
 }
 
@@ -373,14 +111,115 @@ function PermPicker({ value, onChange }: { value: Perm[]; onChange: (v: Perm[]) 
   );
 }
 
-function AddStaff({ onDone }: { onDone: (a: Account | null) => void }) {
+/** Search the students by name or email and pick one to make a moderator (the add form then opens with them). */
+function FindStudent({ onPick, onClose }: { onPick: (email: string) => void; onClose: () => void }) {
+  const { palette: p } = useApp();
+  const [q, setQ] = useState('');
+  const [found, setFound] = useState<{ users: Account[]; total: number } | null>(null);
+  const [searching, setSearching] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let alive = true;
+    const t = setTimeout(() => {
+      setSearching(true);
+      adm<{ users: Account[]; total: number }>('staff.search', { q })
+        .then((d) => alive && (setFound(d), setError('')))
+        .catch((e) => alive && setError((e as Error).message))
+        .finally(() => alive && setSearching(false));
+    }, q ? 300 : 0);
+    return () => {
+      alive = false;
+      clearTimeout(t);
+    };
+  }, [q]);
+  return (
+    <Card style={{ padding: 14, gap: 12 }}>
+      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+        <Txt weight="semibold" style={{ flex: 1 }}>Find a student</Txt>
+        <Pressable hitSlop={8} onPress={onClose}>
+          <Icon as={X} size={18} color={p.textMuted} />
+        </Pressable>
+      </View>
+      <View style={[styles.search, { borderColor: p.border, backgroundColor: p.surface }]}>
+        {searching ? <ActivityIndicator size="small" color={p.primary} /> : <Icon as={Search} size={16} color={p.textMuted} />}
+        <TextInput value={q} onChangeText={setQ} autoFocus autoCapitalize="none" autoCorrect={false} placeholder={tt('Search by name or email')} placeholderTextColor={p.textFaint} style={[styles.searchInput, { color: p.text, fontFamily: Font.regular }]} />
+      </View>
+      {error ? <Txt size={Type.small} color="#E5484D">{error}</Txt> : null}
+      {!found ? (
+        <ActivityIndicator color={p.primary} />
+      ) : found.users.length === 0 ? (
+        <Txt faint size={Type.small} style={{ textAlign: 'center', paddingVertical: 10 }}>No one matches this search.</Txt>
+      ) : (
+        <View style={{ opacity: searching ? 0.45 : 1 }}>
+          {found.users.map((u) => (
+            <View key={u.id} style={[styles.person, { borderColor: p.border }]}>
+              <View style={{ flex: 1 }}>
+                <Txt weight="medium" numberOfLines={1}>{u.name || u.email}</Txt>
+                <Txt muted size={Type.tiny} numberOfLines={1} selectable>{u.email}</Txt>
+              </View>
+              <Pressable onPress={() => onPick(u.email)} style={[styles.promote, { backgroundColor: p.ink }]}>
+                <Icon as={ShieldPlus} size={13} color={p.onInk} />
+                <Txt weight="semibold" size={Type.tiny} color={p.onInk}>Make moderator</Txt>
+              </Pressable>
+            </View>
+          ))}
+          {found.total > found.users.length ? (
+            <Txt faint size={Type.tiny} style={{ textAlign: 'center', marginTop: 8 }}>{tt('Showing the first')} {found.users.length} / {found.total}. {tt('Type more of the name or email to narrow it.')}</Txt>
+          ) : null}
+        </View>
+      )}
+    </Card>
+  );
+}
+
+/**
+ * Add a moderator by email. The form asks the server whether the email already has an account:
+ * - an account that exists (a student): choose what they can do and make them a moderator, no password to make;
+ * - no account yet: the name and a password are asked, and the account is created;
+ * - already a moderator or an admin: a quiet note, no error.
+ */
+function AddStaff({ onDone, initialEmail }: { onDone: (a: Account | null) => void; initialEmail?: string }) {
+  const { palette: p } = useApp();
+  const [email, setEmail] = useState(initialEmail ?? '');
   const [name, setName] = useState('');
-  const [email, setEmail] = useState('');
   const [password, setPassword] = useState(strongPassword);
   const [perms, setPerms] = useState<Perm[]>(['requests']);
+  const [look, setLook] = useState<{ email: string; state: 'none' | 'user' | 'staff' | 'admin' | 'invalid'; user: Account | null } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [created, setCreated] = useState<Account | null>(null);
+
+  const clean = email.trim().toLowerCase();
+  const valid = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean);
+  const looking = valid && look?.email !== clean;
+  useEffect(() => {
+    if (!valid) return;
+    let alive = true;
+    const t = setTimeout(() => {
+      adm<{ state: 'none' | 'user' | 'staff' | 'admin' | 'invalid'; user: Account | null }>('staff.lookup', { email: clean })
+        .then((d) => alive && setLook({ email: clean, ...d }))
+        .catch((e) => alive && setError((e as Error).message));
+    }, 400);
+    return () => {
+      alive = false;
+      clearTimeout(t);
+    };
+  }, [clean, valid]);
+
+  const state = look && look.email === clean ? look.state : null;
+  const submit = async () => {
+    setBusy(true);
+    setError('');
+    try {
+      const d = await adm<{ staff: Account }>('staff.create', { name, email: clean, password, perms });
+      if (state === 'none') setCreated(d.staff);
+      else onDone(d.staff);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   if (created)
     return (
@@ -395,39 +234,60 @@ function AddStaff({ onDone }: { onDone: (a: Account | null) => void }) {
 
   return (
     <Card style={{ padding: 16, gap: 12 }}>
-      <Txt weight="semibold">New moderator</Txt>
-      <Field label="Full name" value={name} onChangeText={setName} autoCapitalize="words" />
-      <Field label="Email" value={email} onChangeText={setEmail} keyboardType="email-address" placeholder="name@example.com" />
-      <View>
-        <Field label="Password" value={password} onChangeText={setPassword} />
-        <Pressable onPress={() => setPassword(strongPassword())} hitSlop={8} style={styles.gen} accessibilityLabel={tt('New password')}>
-          <Icon as={KeyRound} size={17} />
-        </Pressable>
-      </View>
-      <Txt weight="medium" size={Type.tiny} muted style={{ marginStart: 4 }}>Permissions</Txt>
-      <PermPicker value={perms} onChange={setPerms} />
+      <Txt weight="semibold">Add a moderator by email</Txt>
+      <Field label="Email" value={email} onChangeText={(v) => { setEmail(v); setError(''); }} keyboardType="email-address" autoCapitalize="none" placeholder="name@example.com" />
+      {looking ? <ActivityIndicator color={p.primary} /> : null}
+
+      {/* This person already has an account: choose what they can do; nothing else to type. */}
+      {state === 'user' && look?.user ? (
+        <View style={[styles.person, { borderColor: p.border, borderBottomWidth: 0, paddingVertical: 4 }]}>
+          <View style={[styles.avatar, { backgroundColor: p.primarySoft }]}>
+            <Icon as={UserCog} size={16} color={p.primary} />
+          </View>
+          <View style={{ flex: 1 }}>
+            <Txt weight="semibold" numberOfLines={1}>{look.user.name || look.user.email}</Txt>
+            <Txt muted size={Type.tiny}>{tt('Student')}</Txt>
+          </View>
+        </View>
+      ) : null}
+
+      {/* No account yet: a name and a password make one. */}
+      {state === 'none' ? (
+        <>
+          <Txt muted size={Type.small}>No account with this email yet. Create it here.</Txt>
+          <Field label="Full name" value={name} onChangeText={setName} autoCapitalize="words" />
+          <View>
+            <Field label="Password" value={password} onChangeText={setPassword} />
+            <Pressable onPress={() => setPassword(strongPassword())} hitSlop={8} style={styles.gen} accessibilityLabel={tt('New password')}>
+              <Icon as={KeyRound} size={17} />
+            </Pressable>
+          </View>
+        </>
+      ) : null}
+
+      {state === 'user' || state === 'none' ? (
+        <>
+          <Txt weight="medium" size={Type.tiny} muted style={{ marginStart: 4 }}>Permissions</Txt>
+          <PermPicker value={perms} onChange={setPerms} />
+        </>
+      ) : null}
+
+      {/* Already on the team: nothing to do, and no complaint. */}
+      {state === 'staff' || state === 'admin' ? <Txt size={Type.small} color={Brand.success}>✓ {tt(state === 'admin' ? 'Already an admin (has every permission)' : 'Already a moderator')}</Txt> : null}
+
       {error ? <Txt size={Type.small} color="#E5484D">{error}</Txt> : null}
       <View style={{ flexDirection: 'row', gap: 8 }}>
-        <Button label="Cancel" icon={X} variant="outline" style={{ flex: 1 }} onPress={() => onDone(null)} />
-        <Button
-          label={busy ? 'Adding…' : 'Add'}
-          icon={ShieldPlus}
-          variant="primary"
-          style={{ flex: 1 }}
-          disabled={busy || name.trim().length < 2 || !email.includes('@') || password.length < 8}
-          onPress={async () => {
-            setBusy(true);
-            setError('');
-            try {
-              const d = await adm<{ staff: Account }>('staff.create', { name, email, password, perms });
-              setCreated(d.staff);
-            } catch (e) {
-              setError((e as Error).message);
-            } finally {
-              setBusy(false);
-            }
-          }}
-        />
+        <Button label={state === 'staff' || state === 'admin' ? 'Done' : 'Cancel'} icon={state === 'staff' || state === 'admin' ? Check : X} variant="outline" style={{ flex: 1 }} onPress={() => onDone(null)} />
+        {state === 'user' || state === 'none' ? (
+          <Button
+            label={busy ? 'Adding…' : state === 'user' ? 'Make moderator' : 'Create moderator'}
+            icon={state === 'user' ? ShieldPlus : UserPlus}
+            variant="primary"
+            style={{ flex: 1 }}
+            disabled={busy || (state === 'none' && (name.trim().length < 2 || password.length < 8))}
+            onPress={submit}
+          />
+        ) : null}
       </View>
     </Card>
   );

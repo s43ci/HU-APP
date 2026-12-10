@@ -100,8 +100,6 @@ export type Account = {
   createdAt: string;
   lastSignIn: string | null;
   universityId?: string | null;
-  /** An admin made from the dashboard (can be removed again). */
-  promoted?: boolean;
 };
 export type PlanConfig = {
   currency: string;

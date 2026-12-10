@@ -35,8 +35,6 @@ export type Account = {
   /** Total approved payments. */
   paidTotal: number;
   universityId: string | null;
-  /** An admin made from the dashboard (it can be removed again); the original admin account cannot. */
-  promoted: boolean;
 };
 
 export type PlanConfig = {
@@ -130,7 +128,7 @@ type SbUser = {
   created_at: string;
   last_sign_in_at?: string | null;
   user_metadata?: { name?: string; stageId?: string; universityId?: string };
-  app_metadata?: { kind?: Kind; plan?: Plan; planUntil?: string | null; perms?: Perm[]; blocked?: boolean; request?: SubRequest | null; paidTotal?: number; promotedBy?: string | null };
+  app_metadata?: { kind?: Kind; plan?: Plan; planUntil?: string | null; perms?: Perm[]; blocked?: boolean; request?: SubRequest | null; paidTotal?: number };
 };
 
 export function toAccount(u: SbUser): Account {
@@ -153,7 +151,6 @@ export function toAccount(u: SbUser): Account {
     request: am.request ?? null,
     paidTotal: am.paidTotal ?? 0,
     universityId: u.user_metadata?.universityId || null,
-    promoted: !!am.promotedBy,
   };
 }
 
