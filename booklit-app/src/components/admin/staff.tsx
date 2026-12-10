@@ -174,7 +174,7 @@ function Admins({ admins, onChange }: { admins: Account[]; onChange: (a: Account
       {mode === null ? (
         <View style={{ flexDirection: 'row', gap: 8 }}>
           <Button label="Make a student admin" icon={Crown} variant="primary" style={{ flex: 1 }} onPress={() => setMode('promote')} />
-          <Button label="New admin account" icon={UserPlus} variant="outline" style={{ flex: 1 }} onPress={() => setMode('create')} />
+          <Button label="Add admin by email" icon={UserPlus} variant="outline" style={{ flex: 1 }} onPress={() => setMode('create')} />
         </View>
       ) : null}
 
@@ -233,13 +233,51 @@ function Admins({ admins, onChange }: { admins: Account[]; onChange: (a: Account
   );
 }
 
+/**
+ * Add an admin by email. The form asks the server whether the email already has an account:
+ * - an account that exists (student or moderator): it is made an admin at once, no password to make;
+ * - no account yet: the name and a password are asked, and the account is created.
+ */
 function AddAdmin({ onDone }: { onDone: (a: Account | null) => void }) {
-  const [name, setName] = useState('');
+  const { palette: p } = useApp();
   const [email, setEmail] = useState('');
+  const [name, setName] = useState('');
   const [password, setPassword] = useState(strongPassword);
+  const [look, setLook] = useState<{ email: string; state: 'none' | 'user' | 'admin' | 'invalid'; user: Account | null } | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState('');
   const [created, setCreated] = useState<Account | null>(null);
+
+  const clean = email.trim().toLowerCase();
+  const looking = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean) && look?.email !== clean;
+  useEffect(() => {
+    if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(clean)) return;
+    let alive = true;
+    const t = setTimeout(() => {
+      adm<{ state: 'none' | 'user' | 'admin' | 'invalid'; user: Account | null }>('admins.lookup', { email: clean })
+        .then((d) => alive && setLook({ email: clean, ...d }))
+        .catch((e) => alive && setError((e as Error).message));
+    }, 400);
+    return () => {
+      alive = false;
+      clearTimeout(t);
+    };
+  }, [clean]);
+
+  const state = look && look.email === clean ? look.state : null;
+  const run = async (action: 'admins.promote' | 'admins.create', params: Record<string, unknown>) => {
+    setBusy(true);
+    setError('');
+    try {
+      const d = await adm<{ admin: Account }>(action, params);
+      if (action === 'admins.create' && state === 'none') setCreated(d.admin);
+      else onDone(d.admin);
+    } catch (e) {
+      setError((e as Error).message);
+    } finally {
+      setBusy(false);
+    }
+  };
 
   if (created)
     return (
@@ -254,38 +292,63 @@ function AddAdmin({ onDone }: { onDone: (a: Account | null) => void }) {
 
   return (
     <Card style={{ padding: 16, gap: 12 }}>
-      <Txt weight="semibold">New admin account</Txt>
-      <Field label="Full name" value={name} onChangeText={setName} autoCapitalize="words" />
-      <Field label="Email" value={email} onChangeText={setEmail} keyboardType="email-address" placeholder="name@example.com" />
-      <View>
-        <Field label="Password" value={password} onChangeText={setPassword} />
-        <Pressable onPress={() => setPassword(strongPassword())} hitSlop={8} style={styles.gen} accessibilityLabel={tt('New password')}>
-          <Icon as={KeyRound} size={17} />
-        </Pressable>
-      </View>
-      {error ? <Txt size={Type.small} color="#E5484D">{error}</Txt> : null}
-      <View style={{ flexDirection: 'row', gap: 8 }}>
-        <Button label="Cancel" icon={X} variant="outline" style={{ flex: 1 }} onPress={() => onDone(null)} />
-        <Button
-          label={busy ? 'Adding…' : 'Add'}
-          icon={UserPlus}
-          variant="primary"
-          style={{ flex: 1 }}
-          disabled={busy || name.trim().length < 2 || !email.includes('@') || password.length < 8}
-          onPress={async () => {
-            setBusy(true);
-            setError('');
-            try {
-              const d = await adm<{ admin: Account }>('admins.create', { name, email, password });
-              setCreated(d.admin);
-            } catch (e) {
-              setError((e as Error).message);
-            } finally {
-              setBusy(false);
-            }
-          }}
-        />
-      </View>
+      <Txt weight="semibold">Add an admin by email</Txt>
+      <Field label="Email" value={email} onChangeText={(v) => { setEmail(v); setError(''); }} keyboardType="email-address" autoCapitalize="none" placeholder="name@example.com" />
+      {looking ? <ActivityIndicator color={p.primary} /> : null}
+
+      {/* This person already has an account: just make them an admin (nothing to type). */}
+      {state === 'user' && look?.user ? (
+        <>
+          <View style={[styles.person, { borderColor: p.border, borderBottomWidth: 0 }]}>
+            <View style={[styles.avatar, { backgroundColor: p.primarySoft }]}>
+              <Icon as={UserCog} size={16} color={p.primary} />
+            </View>
+            <View style={{ flex: 1 }}>
+              <Txt weight="semibold" numberOfLines={1}>{look.user.name || look.user.email}</Txt>
+              <Txt muted size={Type.tiny} numberOfLines={1}>{look.user.kind === 'staff' ? tt('Moderator') : tt('Student')}</Txt>
+            </View>
+          </View>
+          {error ? <Txt size={Type.small} color="#E5484D">{error}</Txt> : null}
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            <Button label="Cancel" icon={X} variant="outline" style={{ flex: 1 }} onPress={() => onDone(null)} />
+            <Button label={busy ? 'Adding…' : 'Make admin'} icon={Crown} variant="primary" style={{ flex: 1 }} disabled={busy} onPress={() => run('admins.promote', { id: look.user!.id })} />
+          </View>
+        </>
+      ) : null}
+
+      {/* Already an admin: nothing to do, and no complaint. */}
+      {state === 'admin' ? (
+        <>
+          <Txt size={Type.small} color={Brand.success}>✓ {tt('Already an admin')}</Txt>
+          <Button label="Done" icon={Check} variant="primary" onPress={() => onDone(null)} />
+        </>
+      ) : null}
+
+      {/* No account yet: a name and a password make one. */}
+      {state === 'none' ? (
+        <>
+          <Txt muted size={Type.small}>No account with this email yet. Create it here.</Txt>
+          <Field label="Full name" value={name} onChangeText={setName} autoCapitalize="words" />
+          <View>
+            <Field label="Password" value={password} onChangeText={setPassword} />
+            <Pressable onPress={() => setPassword(strongPassword())} hitSlop={8} style={styles.gen} accessibilityLabel={tt('New password')}>
+              <Icon as={KeyRound} size={17} />
+            </Pressable>
+          </View>
+          {error ? <Txt size={Type.small} color="#E5484D">{error}</Txt> : null}
+          <View style={{ flexDirection: 'row', gap: 8 }}>
+            <Button label="Cancel" icon={X} variant="outline" style={{ flex: 1 }} onPress={() => onDone(null)} />
+            <Button label={busy ? 'Adding…' : 'Create admin'} icon={UserPlus} variant="primary" style={{ flex: 1 }} disabled={busy || name.trim().length < 2 || password.length < 8} onPress={() => run('admins.create', { name, email: clean, password })} />
+          </View>
+        </>
+      ) : null}
+
+      {state === null && !looking ? (
+        <View style={{ flexDirection: 'row', gap: 8 }}>
+          <Button label="Cancel" icon={X} variant="outline" style={{ flex: 1 }} onPress={() => onDone(null)} />
+        </View>
+      ) : null}
+      {state === null && error ? <Txt size={Type.small} color="#E5484D">{error}</Txt> : null}
     </Card>
   );
 }

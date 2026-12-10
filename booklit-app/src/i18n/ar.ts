@@ -869,6 +869,12 @@ export const AR: Record<string, string> = {
   'You': 'أنت',
   'Team': 'الفريق',
   'Only admins can add or remove moderators.': 'المدراء فقط يضيفون المشرفين أو يزيلونهم.',
+  'Add admin by email': 'إضافة مدير بالإيميل',
+  'Add an admin by email': 'إضافة مدير بالإيميل',
+  'Already an admin': 'مدير مسبقاً',
+  'No account with this email yet. Create it here.': 'لا يوجد حساب بهذا الإيميل. أنشئه من هنا.',
+  'Create admin': 'إنشاء المدير',
+  'Student': 'طالب',
 };
 
 /** Templates for strings that contain numbers. */
