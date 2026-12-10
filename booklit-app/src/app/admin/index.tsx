@@ -56,7 +56,7 @@ export default function AdminDashboard() {
     { key: 'pricing', label: 'Prices', show: true },
     { key: 'overview', label: 'Overview', show: true },
     { key: 'usage', label: 'Usage', show: app.can('stats') },
-    { key: 'staff', label: 'Moderators', show: app.isAdmin },
+    { key: 'staff', label: 'Team', show: app.isAdmin },
   ];
   const group = GROUP_OF[tab];
   const pickGroup = (g: Group) => {

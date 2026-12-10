@@ -331,6 +331,45 @@ export const POST = handle(async (request) => {
       if (password && password.length < 8) throw new HttpError(400, 'Password must be at least 8 characters.');
       return json({ staff: await updateUser(target.id, { app, password }) });
     }
+    // ----- admins (admin only): make one from a student, create one, or take the role back -----
+    case 'admins.search': {
+      await requirePerm(request, 'admin');
+      const q = str(b.q, 80).toLowerCase();
+      const users = (await listUsers()).filter((u) => u.kind !== 'admin');
+      const hits = users
+        .filter((u) => !q || u.email.toLowerCase().includes(q) || u.name.toLowerCase().includes(q))
+        .sort((a, c) => c.createdAt.localeCompare(a.createdAt));
+      return json({ users: hits.slice(0, 25), total: hits.length });
+    }
+    case 'admins.promote': {
+      const me = await requirePerm(request, 'admin');
+      const target = toAccount(await getUserById(str(b.id, 80)));
+      if (target.kind === 'admin') throw new HttpError(400, 'This account is already an admin.');
+      if (target.blocked) throw new HttpError(400, 'This account is suspended. Unsuspend it first.');
+      const admin = await updateUser(target.id, { app: { kind: 'admin', plan: 'premium', planUntil: null, perms: [], promotedBy: me.id } });
+      return json({ admin });
+    }
+    case 'admins.create': {
+      const me = await requirePerm(request, 'admin');
+      const email = str(b.email, 120).toLowerCase();
+      const password = typeof b.password === 'string' ? b.password : '';
+      const name = str(b.name, 60);
+      if (name.length < 2) throw new HttpError(400, 'Please write the name.');
+      if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) throw new HttpError(400, 'Please enter a valid email.');
+      if (password.length < 8) throw new HttpError(400, 'Password must be at least 8 characters.');
+      const admin = await createUser(email, password, { name, stageId: 'stage5' }, { kind: 'admin', plan: 'premium', promotedBy: me.id });
+      return json({ admin });
+    }
+    case 'admins.demote': {
+      const me = await requirePerm(request, 'admin');
+      const raw = await getUserById(str(b.id, 80));
+      const target = toAccount(raw);
+      if (target.kind !== 'admin') throw new HttpError(400, 'Not an admin.');
+      if (target.id === me.id) throw new HttpError(403, 'You cannot remove your own admin role.');
+      // The original admin account is protected: only admins made from the dashboard can be taken back.
+      if (!target.promoted) throw new HttpError(403, 'The original admin account cannot be changed.');
+      return json({ user: await updateUser(target.id, { app: { kind: 'student', perms: [], promotedBy: null } }) });
+    }
     case 'staff.remove': {
       const me = await requirePerm(request, 'admin');
       const target = toAccount(await getUserById(str(b.id, 80)));
