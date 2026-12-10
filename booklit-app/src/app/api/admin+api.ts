@@ -313,7 +313,7 @@ export const POST = handle(async (request) => {
       await requirePerm(request, 'admin');
       const q = str(b.q, 80).toLowerCase();
       const hits = (await listUsers())
-        .filter((u) => u.kind === 'student' && !u.blocked)
+        .filter((u) => u.kind === 'student')
         .filter((u) => !q || u.email.toLowerCase().includes(q) || u.name.toLowerCase().includes(q))
         .sort((a, c) => c.createdAt.localeCompare(a.createdAt));
       return json({ users: hits.slice(0, 25), total: hits.length });
@@ -336,8 +336,8 @@ export const POST = handle(async (request) => {
       const existing = (await listUsers()).find((u) => u.email.toLowerCase() === email);
       if (existing) {
         if (existing.kind === 'admin' || existing.kind === 'staff') return json({ staff: existing, existing: true });
-        if (existing.blocked) throw new HttpError(400, 'This account is suspended. Unsuspend it first.');
-        const staff = await updateUser(existing.id, { app: { kind: 'staff', plan: 'premium', planUntil: null, perms: cleanPerms(b.perms) } });
+        // A suspended account is simply reactivated as it becomes a moderator (no message, nothing to unsuspend first).
+        const staff = await updateUser(existing.id, { app: { kind: 'staff', plan: 'premium', planUntil: null, blocked: false, perms: cleanPerms(b.perms) } });
         return json({ staff, existing: true });
       }
       // A new person: the name and a password are needed to make the account.

@@ -157,6 +157,7 @@ function FindStudent({ onPick, onClose }: { onPick: (email: string) => void; onC
                 <Txt weight="medium" numberOfLines={1}>{u.name || u.email}</Txt>
                 <Txt muted size={Type.tiny} numberOfLines={1} selectable>{u.email}</Txt>
               </View>
+              {u.blocked ? <Tag label="Suspended" color={Brand.danger} /> : null}
               <Pressable onPress={() => onPick(u.email)} style={[styles.promote, { backgroundColor: p.ink }]}>
                 <Icon as={ShieldPlus} size={13} color={p.onInk} />
                 <Txt weight="semibold" size={Type.tiny} color={p.onInk}>Make moderator</Txt>
