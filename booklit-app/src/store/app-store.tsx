@@ -10,6 +10,7 @@ import { deleteBookletImages } from '@/lib/editor';
 import { logError } from '@/lib/log';
 import { DEFAULT_READER_PREFS, type Mark, type ReaderPrefs, type Role, type Stroke } from '@/data/annotations';
 import { EMPTY_CATALOG, type Catalog, type ImportedBooklet, type Level, type Mcq, type PublishedEntry } from '@/data/types';
+import { IS_AR } from '@/i18n';
 import { adoptPublished } from '@/lib/adopt';
 import { flushAds, type Ad } from '@/lib/ads';
 import { localizeImages } from '@/lib/offline';
@@ -376,8 +377,8 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         }));
       }
       // Someone else (another admin or a moderator) changed or republished a booklet this device also holds its own copy of:
-      // take the published version unless this device has edits of its own that are not published yet.
-      if (index) update((st) => adoptPublished(st, index.booklets) ?? {});
+      // the latest published version always replaces it (unpublished edits are first saved as a separate draft).
+      if (index) update((st) => adoptPublished(st, index.booklets, IS_AR ? ' (نسختي قبل التحديث)' : undefined) ?? {});
     } finally {
       syncing.current = false;
     }
