@@ -59,7 +59,8 @@ export type Booklet = {
 };
 
 /** A published booklet as listed in the server's index (no topics). */
-export type PublishedEntry = { id: string; title: string; subjectId?: string; topics: number; updatedAt: number };
+/** `by` = the admin or moderator who last published it. */
+export type PublishedEntry = { id: string; title: string; subjectId?: string; topics: number; updatedAt: number; by?: string };
 
 export type ContentBlock =
   | { type: 'heading'; text: string }
@@ -102,6 +103,8 @@ export type ImportedBooklet = {
   updatedAt?: number;
   /** Subject the admin placed this booklet in (default: My Uploads). */
   subjectId?: string;
+  /** The server's version number right after this device published it (kept on the device only). */
+  serverAt?: number;
   topics: Topic[];
   mcqs: Mcq[];
 };

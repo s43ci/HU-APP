@@ -881,6 +881,7 @@ export const AR: Record<string, string> = {
   'Create moderator': 'إنشاء المشرف',
   'Already a moderator': 'مشرف مسبقاً',
   'Already an admin (has every permission)': 'مدير مسبقاً (يملك كل الصلاحيات)',
+  'Latest changes': 'آخر التعديلات',
 };
 
 /** Templates for strings that contain numbers. */

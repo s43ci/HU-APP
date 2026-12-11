@@ -1,10 +1,11 @@
 import { router } from 'expo-router';
-import { BadgeDollarSign, CircleAlert, Crown, Inbox, OctagonAlert, ShieldBan, Sparkles, UserPlus, Users, Wand2 } from 'lucide-react-native';
+import { BadgeDollarSign, CircleAlert, Crown, History, Inbox, OctagonAlert, ShieldBan, Sparkles, UserPlus, Users, Wand2 } from 'lucide-react-native';
 import { useCallback, useEffect, useState } from 'react';
 import { ActivityIndicator, Pressable, StyleSheet, View } from 'react-native';
 
 import { Brand, Type } from '@/constants/theme';
-import { t as tt } from '@/i18n';
+import { getSubject } from '@/data/content';
+import { IS_AR, t as tt } from '@/i18n';
 import { finalPrice, formatPrice, type PlanConfig } from '@/lib/api';
 import { useApp } from '@/store/app-store';
 import { Card, Icon, Txt, type LucideIcon } from '../ui';
@@ -25,6 +26,19 @@ export function Overview({ go }: { go: (tab: string) => void }) {
     adm<{ meters: { key: string; label: string; pct: number }[] }>('usage')
       .then((r) => setAlerts(r.meters.filter((m) => m.pct >= 0.8).map((m) => ({ key: m.key, label: m.label, pct: m.pct, level: m.pct >= 1 ? 'over' : 'near' }))))
       .catch(() => {});
+  }, []); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // Who published or changed which booklet, and when (admin only).
+  const [activity, setActivity] = useState<{ id: string; title: string; by?: string; updatedAt: number; subjectId: string | null }[]>([]);
+  useEffect(() => {
+    if (!app.isAdmin) return;
+    const get = () =>
+      adm<{ items: typeof activity }>('activity')
+        .then((r) => setActivity(r.items))
+        .catch(() => {});
+    void get();
+    const iv = setInterval(get, 60_000);
+    return () => clearInterval(iv);
   }, []); // eslint-disable-line react-hooks/exhaustive-deps
 
   const load = useCallback(() => {
@@ -48,6 +62,28 @@ export function Overview({ go }: { go: (tab: string) => void }) {
 
   return (
     <View style={{ gap: 12 }}>
+      {app.isAdmin && activity.length ? (
+        <Card style={{ padding: 14, gap: 4 }}>
+          <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 4 }}>
+            <Icon as={History} size={16} color={p.primary} />
+            <Txt weight="semibold">Latest changes</Txt>
+          </View>
+          {activity.map((x) => (
+            <View key={`${x.id}-${x.updatedAt}`} style={[styles.activity, { borderColor: p.border }]}>
+              <View style={{ flex: 1 }}>
+                <Txt weight="medium" size={Type.small} numberOfLines={1}>{x.title}</Txt>
+                <Txt faint size={Type.tiny} numberOfLines={1}>{(x.subjectId && getSubject(x.subjectId)?.name) || ''}</Txt>
+              </View>
+              <View style={{ alignItems: 'flex-end', maxWidth: '45%' }}>
+                <Txt size={Type.tiny} weight="medium" numberOfLines={1} color={x.by && x.by === (app.account?.name || app.account?.email) ? p.textMuted : p.primary}>
+                  {x.by && x.by === (app.account?.name || app.account?.email) ? tt('You') : x.by || '—'}
+                </Txt>
+                <Txt faint size={10.5}>{ago(x.updatedAt)}</Txt>
+              </View>
+            </View>
+          ))}
+        </Card>
+      ) : null}
       {alerts.map((a) => (
         <Pressable key={a.key} onPress={() => go('usage')} style={({ pressed }) => [styles.pending, { backgroundColor: (a.level === 'over' ? Brand.danger : Brand.warning) + '18' }, pressed && { opacity: 0.85 }]}>
           <Icon as={a.level === 'over' ? OctagonAlert : CircleAlert} size={20} color={a.level === 'over' ? Brand.danger : Brand.warning} />
@@ -121,7 +157,18 @@ function Stat({ icon, label, value, wide }: { icon: LucideIcon; label: string; v
   );
 }
 
+/** "5 min ago" / "3 h ago" / the date. */
+function ago(ms: number) {
+  const m = Math.max(0, Math.round((Date.now() - ms) / 60000));
+  if (m < 1) return IS_AR ? 'الآن' : 'just now';
+  if (m < 60) return IS_AR ? `قبل ${m} دقيقة` : `${m} min ago`;
+  if (m < 60 * 24) return IS_AR ? `قبل ${Math.round(m / 60)} ساعة` : `${Math.round(m / 60)} h ago`;
+  const d = new Date(ms);
+  return `${d.getDate()}/${d.getMonth() + 1}/${d.getFullYear()}`;
+}
+
 const styles = StyleSheet.create({
+  activity: { flexDirection: 'row', alignItems: 'center', gap: 10, paddingVertical: 8, borderTopWidth: StyleSheet.hairlineWidth },
   pending: { flexDirection: 'row', alignItems: 'center', gap: 12, padding: 16, borderRadius: 22 },
   count: { minWidth: 30, height: 30, borderRadius: 15, backgroundColor: '#fff', alignItems: 'center', justifyContent: 'center', paddingHorizontal: 8 },
   grid: { flexDirection: 'row', flexWrap: 'wrap', gap: 10 },

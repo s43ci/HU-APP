@@ -279,6 +279,17 @@ export const POST = handle(async (request) => {
       await putJson('config/catalog.json', catalog);
       return json({ catalog });
     }
+    // ----- who published or changed what (admin only) -----
+    case 'activity': {
+      await requirePerm(request, 'admin');
+      const index = await getJson<PublishedIndex>('content/index.json', EMPTY_INDEX);
+      const items = [...index.booklets]
+        .sort((x, y) => y.updatedAt - x.updatedAt)
+        .slice(0, 15)
+        .map((x) => ({ id: x.id, title: x.title, by: x.by, updatedAt: x.updatedAt, subjectId: x.subjectId ?? null }));
+      return json({ items });
+    }
+
     // ----- home-screen ads -----
     case 'ads.get': {
       await requirePerm(request, 'content');

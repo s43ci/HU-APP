@@ -33,8 +33,8 @@ export async function publishBooklet(b: ImportedBooklet, extraMcqs: Mcq[], onPro
   }
   const fix = (bl: Block): Block => (bl.type === 'image' && bl.uri && map.has(bl.uri) ? { ...bl, uri: map.get(bl.uri) } : bl);
   const out: ImportedBooklet = { ...b, topics: b.topics.map((t) => ({ ...t, blocks: t.blocks.map(fix) })) };
-  await api('/api/admin', { body: { action: 'content.publish', booklet: out, extraMcqs } });
-  return out;
+  const res = await api<{ entry?: { updatedAt?: number } }>('/api/admin', { body: { action: 'content.publish', booklet: out, extraMcqs } });
+  return { ...out, serverAt: res?.entry?.updatedAt };
 }
 
 export const unpublishBooklet = (id: string) => api('/api/admin', { body: { action: 'content.unpublish', id } });

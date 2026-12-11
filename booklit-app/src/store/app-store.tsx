@@ -10,6 +10,7 @@ import { deleteBookletImages } from '@/lib/editor';
 import { logError } from '@/lib/log';
 import { DEFAULT_READER_PREFS, type Mark, type ReaderPrefs, type Role, type Stroke } from '@/data/annotations';
 import { EMPTY_CATALOG, type Catalog, type ImportedBooklet, type Level, type Mcq, type PublishedEntry } from '@/data/types';
+import { adoptPublished } from '@/lib/adopt';
 import { flushAds, type Ad } from '@/lib/ads';
 import { localizeImages } from '@/lib/offline';
 
@@ -72,6 +73,12 @@ type Persisted = {
   offline: string[];
   /** Studio booklet id -> its local updatedAt when last published. */
   publishedMeta: Record<string, number>;
+  /**
+   * For a booklet this device holds its own copy of: the server version and the local edit time at the last
+   * moment both agreed (after publishing it or taking the published copy). It tells "someone else changed it"
+   * (the server moved on) from "I changed it" (my copy moved on).
+   */
+  baseline: Record<string, { server: number; local: number }>;
   /** Plan needed to open each subject, set by the admin (missing = built-in default). */
   subjectAccess: Record<string, 'free' | 'pro' | 'premium'>;
   /** Booklets the admin deleted for everyone. */
@@ -116,6 +123,7 @@ const DEFAULTS: Persisted = {
   myRequest: null,
   published: EMPTY_PUBLISHED,
   publishedMeta: {},
+  baseline: {},
   subjectAccess: {},
   hiddenBooklets: [],
   catalog: EMPTY_CATALOG,
@@ -367,6 +375,9 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
           },
         }));
       }
+      // Someone else (another admin or a moderator) changed or republished a booklet this device also holds its own copy of:
+      // take the published version unless this device has edits of its own that are not published yet.
+      if (index) update((st) => adoptPublished(st, index.booklets) ?? {});
     } finally {
       syncing.current = false;
     }
@@ -492,6 +503,7 @@ export function AppStoreProvider({ children }: { children: ReactNode }) {
         update((s) => ({
           importedBooklets: s.importedBooklets.map((x) => (x.id === b.id ? b : x)),
           publishedMeta: { ...s.publishedMeta, [b.id]: b.updatedAt ?? 0 },
+          baseline: b.serverAt ? { ...s.baseline, [b.id]: { server: b.serverAt, local: b.updatedAt ?? 0 } } : s.baseline,
         })),
       ready,
       isDark,
