@@ -69,7 +69,9 @@ export type AiInput = {
 export type AiResult = { text: string; finish: string; provider: string };
 
 export class AiError extends Error {
-  constructor(message: string, public status: number, public finish = '') {
+  /** What each provider tried said, e.g. ["claude: 401 invalid x-api-key", "gemini-3.5: HTTP 503"] (for the admin). */
+  trail: string[] = [];
+  constructor(message: string, public status: number, public finish = '', public why = '') {
     super(message);
   }
 }
@@ -109,10 +111,10 @@ async function askGemini(model: string, input: AiInput): Promise<AiResult> {
       1, // no retry here: the next model in the chain is the retry
     );
   } catch (e) {
-    throw new AiError((e as GeminiError).message || BUSY, 503);
+    throw new AiError((e as GeminiError).message || BUSY, 503, '', `network: ${String((e as Error).message).slice(0, 60)}`);
   }
-  if (res.status === 429 || res.status >= 500) throw new AiError(BUSY, 503);
-  if (!res.ok) throw new AiError(`AI service error (${res.status}).`, 502);
+  if (res.status === 429 || res.status >= 500) throw new AiError(BUSY, 503, '', `HTTP ${res.status}`);
+  if (!res.ok) throw new AiError(`AI service error (${res.status}).`, 502, '', `HTTP ${res.status}`);
   const data = (await res.json()) as {
     candidates?: { content?: { parts?: { text?: string }[] }; finishReason?: string }[];
     usageMetadata?: { promptTokenCount?: number; candidatesTokenCount?: number; thoughtsTokenCount?: number };
@@ -164,15 +166,15 @@ async function askOpenRouter(input: AiInput): Promise<AiResult> {
   } catch {
     throw new AiError(BUSY, 503);
   }
-  if (res.status === 429 || res.status === 402 || res.status >= 500) throw new AiError(BUSY, 503);
-  if (!res.ok) throw new AiError(`Backup AI error (${res.status}).`, 502);
+  if (res.status === 429 || res.status === 402 || res.status >= 500) throw new AiError(BUSY, 503, '', `HTTP ${res.status}`);
+  if (!res.ok) throw new AiError(`Backup AI error (${res.status}).`, 502, '', `HTTP ${res.status}`);
   const data = (await res.json()) as {
     model?: string;
     choices?: { message?: { content?: string }; finish_reason?: string }[];
     usage?: { prompt_tokens?: number; completion_tokens?: number };
     error?: { message?: string };
   };
-  if (data.error || !data.choices?.length) throw new AiError(BUSY, 503);
+  if (data.error || !data.choices?.length) throw new AiError(BUSY, 503, '', 'no answer');
   await countAi(input.kind, { promptTokenCount: data.usage?.prompt_tokens, candidatesTokenCount: data.usage?.completion_tokens }, { in: 0, out: 0 }, input.staff);
   const c = data.choices[0];
   let text = (c.message?.content ?? '').replace(/^```(?:json)?\s*|\s*```$/g, '').trim();
@@ -198,6 +200,12 @@ function toJsonSchema(s: GSchema): Record<string, unknown> {
     out.additionalProperties = false;
   }
   return out;
+}
+
+/** "401 invalid x-api-key" from an Anthropic SDK error (no raw JSON). */
+function apiWhy(e: unknown) {
+  const x = e as { status?: number; error?: { error?: { message?: string } }; message?: string };
+  return `${x.status ?? 'network'} ${x.error?.error?.message ?? String(x.message ?? '').replace(/^\d+\s+/, '').slice(0, 60)}`.trim();
 }
 
 let claude: Anthropic | null = null;
@@ -256,9 +264,10 @@ async function askClaude(input: AiInput): Promise<AiResult> {
     // Long answers (whole booklets) are streamed so the request does not time out.
     msg = params.max_tokens > 16000 ? await claude.beta.messages.stream(params).finalMessage() : await claude.beta.messages.create(params);
   } catch (e) {
-    if (e instanceof Anthropic.RateLimitError || e instanceof Anthropic.InternalServerError || e instanceof Anthropic.APIConnectionError) throw new AiError(BUSY, 503);
-    if (e instanceof Anthropic.APIError) throw new AiError(`Backup AI error (${e.status ?? 'network'}).`, 502);
-    throw new AiError(BUSY, 503);
+    if (e instanceof Anthropic.RateLimitError || e instanceof Anthropic.InternalServerError || e instanceof Anthropic.APIConnectionError) throw new AiError(BUSY, 503, '', apiWhy(e));
+    // 401 = the key is invalid or was deleted; 400 = no credit left. Neither goes away by itself.
+    if (e instanceof Anthropic.APIError) throw new AiError(`Backup AI error (${e.status ?? 'network'}).`, 502, '', apiWhy(e));
+    throw new AiError(BUSY, 503, '', 'unexpected');
   }
   let prices = CLAUDE_PRICES[CLAUDE_MODEL] ?? CLAUDE_PRICES['claude-opus-5-5'];
   // Haiku 5.5 costs 5x more for prompts over 100K tokens.
@@ -293,37 +302,52 @@ export async function runAi(input: AiInput): Promise<AiResult> {
   const claudeKey = !!process.env.ANTHROPIC_API_KEY;
   if (claudeKey && process.env.AI_PRIMARY === 'claude' && !input.preferGemini) {
     // Claude first. Big files: Claude's upload + answer use the host's call budget, so only the main Gemini model after it.
-    const steps: (() => Promise<AiResult>)[] = [() => askClaude(input), () => askGemini(GEMINI_MODEL, input)];
-    if (input.backup !== false) steps.push(() => askGemini(GEMINI_BACKUP_MODEL, input));
-    if (input.backup !== false && process.env.OPENROUTER_API_KEY && !input.pagesAsImages) steps.push(() => askOpenRouter(input));
+    const steps: Step[] = [named('claude', () => askClaude(input)), named('gemini', () => askGemini(GEMINI_MODEL, input))];
+    if (input.backup !== false) steps.push(named('gemini-backup', () => askGemini(GEMINI_BACKUP_MODEL, input)));
+    if (input.backup !== false && process.env.OPENROUTER_API_KEY && !input.pagesAsImages) steps.push(named('openrouter', () => askOpenRouter(input)));
     return runSteps(steps, input);
   }
-  const steps: (() => Promise<AiResult>)[] = [() => askGemini(GEMINI_MODEL, input)];
+  const steps: Step[] = [named('gemini', () => askGemini(GEMINI_MODEL, input))];
   // Pages without a text layer: the backup Gemini model (it sees the pages) takes the place of OpenRouter.
-  if (input.backup !== false || input.pagesAsImages) steps.push(() => askGemini(GEMINI_BACKUP_MODEL, input));
+  if (input.backup !== false || input.pagesAsImages) steps.push(named('gemini-backup', () => askGemini(GEMINI_BACKUP_MODEL, input)));
   const openRouter = !!process.env.OPENROUTER_API_KEY && !input.pagesAsImages;
-  if (openRouter) steps.push(() => askOpenRouter(input));
+  if (openRouter) steps.push(named('openrouter', () => askOpenRouter(input)));
   // Big files already used several of the host's ~8 outgoing calls on the upload: at most one backup provider then.
-  if (process.env.ANTHROPIC_API_KEY && (input.backup !== false || !openRouter)) steps.push(() => askClaude(input));
+  if (process.env.ANTHROPIC_API_KEY && (input.backup !== false || !openRouter)) steps.push(named('claude', () => askClaude(input)));
   return runSteps(steps, input);
 }
 
 /** Try each provider in turn until one gives a usable answer. */
-async function runSteps(steps: (() => Promise<AiResult>)[], input: AiInput): Promise<AiResult> {
+/** A provider step with its name (used in the failure trail). */
+type Step = (() => Promise<AiResult>) & { stepName?: string };
+const named = (stepName: string, run: () => Promise<AiResult>): Step => Object.assign(run, { stepName });
+
+async function runSteps(steps: Step[], input: AiInput): Promise<AiResult> {
   let last: AiError = new AiError(BUSY, 503);
   let lastResult: AiResult | null = null;
+  const trail: string[] = [];
   for (const step of steps) {
+    const name = step.stepName ?? 'ai';
     try {
       const r = await step();
       if (usable(r, !!input.schema)) return r;
       lastResult = r;
+      trail.push(`${name}: unusable (${r.finish || 'empty'})`);
       last = new AiError('The AI returned an unreadable result. Please try again.', 502, r.finish || 'BROKEN');
     } catch (e) {
-      last = e instanceof AiError ? e : new AiError(BUSY, 503);
+      const err = e instanceof AiError ? e : new AiError(BUSY, 503, '', 'unexpected');
+      trail.push(`${name}: ${err.why || err.message}`);
+      last = err;
     }
   }
   if (lastResult && lastResult.finish) last.finish = lastResult.finish;
+  last.trail = trail;
   throw last;
+}
+
+/** The error text for the app: staff also see what each provider said, so the real cause is never hidden. */
+export function explainAi(err: AiError, staff: boolean) {
+  return staff && err.trail.length ? `${err.message} [${err.trail.join(' · ')}]` : err.message;
 }
 
 /** Ask for JSON in the given shape (translate, editor tools, question writing). */

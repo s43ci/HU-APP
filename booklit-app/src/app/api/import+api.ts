@@ -4,10 +4,11 @@
  * Gemini follows ONE fixed prompt (src/server/prompt.ts, the ENKIDU method) or, for a single booklet,
  * the prompt written for it; the app output format is always added. MCQs are written for every topic.
  */
-import { AiError, runAi, type AiResult, type GSchema } from '@/server/ai';
+import { AiError, explainAi, runAi, type AiResult, type GSchema } from '@/server/ai';
 import { geminiPart, readUpload, type Upload } from '@/server/upload';
 import { appFormat, ENKIDU_PROMPT, lengthRule } from '@/server/prompt';
 import { countWords, measureBooklet } from '@/lib/length-check';
+import { keepAlive } from '@/server/keep-alive';
 import { aiGate } from '@/server/supa';
 
 
@@ -77,47 +78,6 @@ export function OPTIONS() {
   return new Response(null, { headers: CORS });
 }
 
-/**
- * The conversion can take minutes (the AI writes a whole booklet). Phone networks, proxies and the host
- * drop a connection that stays silent for a while (the app then only saw "the server took too long"), so
- * the answer starts at once and a blank (harmless JSON whitespace) is sent every few seconds until the
- * booklet is ready. Whatever happens, the last bytes are JSON: the booklet, or { error, status }.
- */
-function keepAlive(work: () => Promise<Response>): Response {
-  const enc = new TextEncoder();
-  const { readable, writable } = new TransformStream<Uint8Array, Uint8Array>();
-  const w = writable.getWriter();
-  const beat = (ch: string) => w.write(enc.encode(ch)).catch(() => {});
-  void beat(' ');
-  const timer = setInterval(() => void beat(' '), 7000);
-  void (async () => {
-    let body: string;
-    try {
-      const r = await work();
-      body = await r.text();
-      // The status of a failure moves into the body (the HTTP status is already 200 by now).
-      if (r.status >= 400) {
-        try {
-          body = JSON.stringify({ ...(JSON.parse(body) as object), status: r.status });
-        } catch {
-          body = JSON.stringify({ error: `The conversion failed (${r.status}). Please try again.`, status: r.status });
-        }
-      }
-    } catch (e) {
-      body = JSON.stringify({ error: 'The conversion stopped unexpectedly. Please try again.', detail: String((e as Error)?.message ?? e).slice(0, 300), status: 500 });
-    }
-    clearInterval(timer);
-    await beat(body);
-    await w.close().catch(() => {});
-  })();
-  // An event-stream type with no transformation: proxies and compression layers pass it on as it is written
-  // instead of holding it until the end (the body is still the JSON the app reads).
-  return new Response(readable, {
-    status: 200,
-    headers: { 'Content-Type': 'text/event-stream; charset=utf-8', 'Cache-Control': 'no-store, no-transform', 'Content-Encoding': 'identity', 'X-Accel-Buffering': 'no', ...CORS },
-  });
-}
-
 export async function POST(request: Request) {
   const gate = await aiGate(request, 'files');
   if (gate.denied) return gate.denied;
@@ -131,7 +91,7 @@ export async function POST(request: Request) {
     return json({ error: 'Could not read the uploaded file. Please try again.', detail: String((e as Error)?.message ?? e).slice(0, 200) }, 400);
   }
   if (!read.ok) return json({ error: read.error }, read.status);
-  return keepAlive(() => convert(read.upload, gate.staff, key));
+  return keepAlive(() => convert(read.upload, gate.staff, key), CORS);
 }
 
 async function convert(upload: Upload, staff: boolean, key: string): Promise<Response> {
@@ -189,7 +149,7 @@ async function convert(upload: Upload, staff: boolean, key: string): Promise<Res
           ? "The AI stopped because it would copy long passages word for word (Google's copyright filter). Try again, or split the file into smaller parts."
           : err.finish === 'SAFETY' || err.finish === 'PROHIBITED_CONTENT'
             ? 'The AI refused this file (safety filter). Try again, or remove the pages that may trigger it.'
-            : err.message;
+            : explainAi(err, staff);
     return json({ error: why, detail: err.finish ? `finishReason: ${err.finish}` : undefined }, err.status ?? 503);
   }
   let parsed: RawBooklet;

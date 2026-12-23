@@ -3,9 +3,10 @@
  * Every question is extracted as written, its answer is taken from the file when marked
  * (or worked out by the AI and flagged), and it is assigned to the best-matching topic.
  */
-import { AiError, runAi, type AiResult, type GSchema } from '@/server/ai';
+import { AiError, explainAi, runAi, type AiResult, type GSchema } from '@/server/ai';
 import { CORS, json } from '@/server/gemini';
-import { geminiPart, readUpload } from '@/server/upload';
+import { geminiPart, readUpload, type Upload } from '@/server/upload';
+import { keepAlive } from '@/server/keep-alive';
 import { aiGate } from '@/server/supa';
 
 const SCHEMA = {
@@ -39,7 +40,12 @@ export async function POST(request: Request) {
   if (gate.denied) return gate.denied;
   const key = process.env.GEMINI_API_KEY;
   if (!key) return json({ error: 'The AI service is not configured.' }, 500);
-  const read = await readUpload(request);
+  let read: Awaited<ReturnType<typeof readUpload>>;
+  try {
+    read = await readUpload(request);
+  } catch (e) {
+    return json({ error: 'Could not read the uploaded file. Please try again.', detail: String((e as Error)?.message ?? e).slice(0, 200) }, 400);
+  }
   if (!read.ok) return json({ error: read.error }, read.status);
   const { options } = read.upload;
 
@@ -59,10 +65,15 @@ Extract EVERY multiple-choice question in the file, in order. Do not skip, merge
 Topics:
 ${topics.map((t: { id: string; title: string }) => `${t.id} = ${t.title}`).join('\n')}`;
 
+  // Extracting hundreds of questions takes a while: the answer starts at once and is kept alive (see server/keep-alive.ts).
+  return keepAlive(() => extract(read.upload, topics, system, gate.staff, key), CORS);
+}
+
+async function extract(upload: Upload, topics: { id: string; title: string }[], system: string, staff: boolean, key: string): Promise<Response> {
   let part: Record<string, unknown>;
   let cleanup = async () => {};
   try {
-    ({ part, cleanup } = await geminiPart(read.upload, key));
+    ({ part, cleanup } = await geminiPart(upload, key));
   } catch (e) {
     return json({ error: (e as Error).message || 'Could not send the file to the AI service.' }, 502);
   }
@@ -71,21 +82,23 @@ ${topics.map((t: { id: string; title: string }) => `${t.id} = ${t.title}`).join(
   let out: AiResult;
   try {
     out = await runAi({
-      staff: gate.staff,
+      staff,
       kind: 'bank',
       system,
       messages: [{ role: 'user', text: 'Extract and assign all questions.' }],
-      file: { geminiPart: part, bytes: read.upload.bytes, mime: read.upload.fileMime, text: read.upload.text },
+      file: { geminiPart: part, bytes: upload.bytes, mime: upload.fileMime, text: upload.text },
       schema: SCHEMA as GSchema,
       maxTokens: 65536,
       temperature: 0.1,
       backup: !part.fileData,
+      // A question bank is often a scanned or photographed PDF: only models that see the pages can read it.
+      pagesAsImages: upload.fileMime === 'application/pdf' && upload.text === null,
       effort: 'medium',
     });
   } catch (e) {
     await cleanup();
     const err = e as AiError;
-    return json({ error: err.finish === 'MAX_TOKENS' ? 'This bank is too long for one upload. Split it into smaller files.' : err.message }, err.status ?? 503);
+    return json({ error: err.finish === 'MAX_TOKENS' ? 'This bank is too long for one upload. Split it into smaller files.' : explainAi(err, staff) }, err.status ?? 503);
   }
   await cleanup();
   let parsed: { questions?: { question?: string; options?: string[]; answerIndex?: number; answerSource?: string; explanation?: string; topicId?: string }[] };
